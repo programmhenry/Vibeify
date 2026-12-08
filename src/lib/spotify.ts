@@ -1,7 +1,7 @@
 // Spotify Web API, Stand 2026 (Personal Tier): /items statt /tracks, POST /me/playlists,
 // /me/library zum Speichern/Entfernen, Suche max. 10 Treffer, keine Sammelabfrage für Künstler.
-import { accessToken } from './auth';
-import type { Track } from '../engine/types';
+import { accessToken } from './auth.js'; // .js: wird auch serverseitig (Cron) unter Node geladen
+import type { Track } from '../engine/types.js';
 
 const API = 'https://api.spotify.com/v1';
 
