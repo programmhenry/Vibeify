@@ -90,6 +90,9 @@ export async function generateJson<T>(opts: {
       }
       const kind = classifyError(e);
       const msg = String((e as Error)?.message ?? e);
+      // Nur Modell, Art und Kurzgrund ins Log – hilft zu sehen, welches Kontingent leer ist.
+      const why = /Quota exceeded for metric: [^,]+, limit: \d+/.exec(msg)?.[0] ?? msg.slice(0, 120);
+      console.warn(`[gemini] ${model} ${kind}: ${why}`);
       if (kind === 'gone') blockedUntil.set(model, Date.now() + 24 * 60 * 60_000);
       else if (kind === 'quota') {
         quotaHit = true;
