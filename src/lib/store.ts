@@ -979,7 +979,7 @@ export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?
     };
 
     // Großzügig sammeln, die KI siebt danach streng aus.
-    const libPool = extendPlaylist(engineInput(), h.tracks, intent, Math.min(70, Math.round(count * 2.5))).filter((p) => !blocked(p.track));
+    const libPool = extendPlaylist(engineInput(), h.tracks, intent, Math.min(60, Math.round(count * 2))).filter((p) => !blocked(p.track));
     const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 45_000));
     const found = await Promise.race([
       discoveries('similar', true, vibe, playlistTaste, steps, Math.min(40, Math.max(20, count))).catch(() => [] as []),
@@ -989,16 +989,38 @@ export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?
     const discPool = asPicks(
       found.filter((d) => !inPlaylist.has(d.track.id) && !names.has(`${d.track.name}|${d.track.artists[0]?.name}`.toLowerCase()) && !blocked(d.track)),
     );
-    const pool = [...libPool, ...discPool].slice(0, 100);
+    const pool = [...libPool, ...discPool].slice(0, 90);
     if (!pool.length) return { intent, add: [], checked: false, candidates: 0 };
 
     steps.step('check');
     try {
-      const { vibe: words, scores } = await ai.vibeCheck({
-        name: h.playlist.name,
-        sample: sample.slice(0, 50).map(label),
-        rejected: rejects.slice(-30).map((r) => r.label),
-        candidates: pool.map((p) => ({ title: p.track.name, artist: p.track.artists.map((a) => a.name).slice(0, 2).join(', ') })),
+      // In Paketen parallel prüfen: große Listen dauern sonst länger als das Zeitlimit der Funktion.
+      const CHUNK = 30;
+      const chunks: PickedTrack[][] = [];
+      for (let i = 0; i < pool.length; i += CHUNK) chunks.push(pool.slice(i, i + CHUNK));
+      const sampleText = sample.slice(0, 50).map(label);
+      const rejectedText = rejects.slice(-30).map((r) => r.label);
+      let checkedChunks = 0;
+      const results = await Promise.allSettled(
+        chunks.map(async (chunk) => {
+          const r = await ai.vibeCheck({
+            name: h.playlist.name,
+            sample: sampleText,
+            rejected: rejectedText,
+            candidates: chunk.map((p) => ({ title: p.track.name, artist: p.track.artists.map((a) => a.name).slice(0, 2).join(', ') })),
+          });
+          steps.count(++checkedChunks, chunks.length);
+          return r;
+        }),
+      );
+      const ok = results.filter((r): r is PromiseFulfilledResult<{ vibe: string; scores: Record<number, number> }> => r.status === 'fulfilled');
+      if (!ok.length) throw (results[0] as PromiseRejectedResult).reason;
+      const words = ok[0].value.vibe;
+      // Indizes der Pakete auf die Gesamtliste umrechnen; ungeprüfte Pakete fallen raus.
+      const scores: Record<number, number> = {};
+      results.forEach((r, c) => {
+        if (r.status !== 'fulfilled') return;
+        for (const [i, sc] of Object.entries(r.value.scores)) scores[c * CHUNK + Number(i)] = sc;
       });
       const ranked = pool
         .map((p, i) => ({ p, s: scores[i] ?? 0 }))
