@@ -108,6 +108,39 @@ export async function topArtists(range: 'short_term' | 'medium_term' = 'medium_t
   return (data.items as any[]).map((a) => ({ id: a.id, name: a.name, genres: a.genres ?? [] }));
 }
 
+export interface Release {
+  id: string;
+  name: string;
+  releaseDate: string;
+  artist: string;
+  image?: string;
+  imageLarge?: string;
+}
+
+/** Neueste Singles und Alben eines Künstlers (Spotify sortiert nach Typ, deshalb selbst nach Datum sortieren). */
+export async function artistReleases(artistId: string): Promise<Release[]> {
+  const data = await sp(`/artists/${artistId}/albums?include_groups=single,album&limit=20&market=from_token`);
+  return ((data.items ?? []) as any[])
+    .filter((a) => a?.release_date_precision === 'day')
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      releaseDate: a.release_date,
+      artist: a.artists?.[0]?.name ?? '',
+      image: a.images?.[a.images.length > 1 ? 1 : 0]?.url ?? a.images?.[0]?.url,
+      imageLarge: a.images?.[0]?.url,
+    }))
+    .sort((a, b) => b.releaseDate.localeCompare(a.releaseDate));
+}
+
+/** Erste Songs eines Releases als vollwertige Tracks (Album-Infos ergänzt). */
+export async function releaseTracks(r: Release, limit = 3): Promise<Track[]> {
+  const data = await sp(`/albums/${r.id}/tracks?limit=${limit}&market=from_token`);
+  return ((data.items ?? []) as any[])
+    .map((raw) => toTrack({ ...raw, album: { id: r.id, name: r.name, release_date: r.releaseDate, images: [r.imageLarge, r.image].filter(Boolean).map((url) => ({ url })) } }))
+    .filter((t): t is Track => !!t);
+}
+
 export async function recentlyPlayed(): Promise<{ track: Track; playedAt: string; context?: string }[]> {
   const data = await sp('/me/player/recently-played?limit=50');
   return (data.items as any[])

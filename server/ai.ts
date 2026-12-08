@@ -160,18 +160,29 @@ export async function discover(taste: Taste, mode: DiscoverMode, count = 30, now
     similar: 'Songs von Künstlern, die diesem Geschmack ähneln, die der Hörer aber noch nicht kennt – keine Lieblingskünstler.',
     mixed: 'Eine Mischung: etwa ein Drittel aktuelle TikTok/Reels-Trends, ein Drittel Neuerscheinungen der letzten Wochen, ein Drittel ähnliche Künstler.',
   }[mode];
+  // Ohne Google-Suche: aus dem eigenen Musikwissen, ehrlich ohne „gerade erst erschienen“.
+  const focusOffline = {
+    tiktok: 'Songs, die auf TikTok/Reels viral gingen oder dort immer wieder trenden (Sounds, Edits, Gym-Edits) – möglichst die neuesten, die du sicher kennst.',
+    new: 'Die neuesten Songs, die du sicher kennst, von den Lieblingskünstlern und ähnlichen Acts.',
+    similar: focus,
+    mixed: 'Eine Mischung: ein Drittel TikTok/Reels-Hits, ein Drittel neuere Songs der Lieblingskünstler und ähnlicher Acts, ein Drittel ähnliche Künstler, die der Hörer noch nicht kennt.',
+  }[mode];
+  const tasteText =
+    `Lieblingskünstler: ${taste.topArtists.slice(0, 15).join(', ') || 'unbekannt'}\n` +
+    `Lieblings-Genres: ${taste.genres.join(', ') || 'gemischt'}\n` +
+    `Aktuelle Favoriten (nicht vorschlagen): ${taste.favorites.slice(0, 25).join('; ')}\n` +
+    (taste.vibe ? `Gewünschter Vibe: ${taste.vibe}\n` : '') +
+    `Gib ${count} Vorschläge.`;
+  const rules =
+    'Nenne nur echte, auf Spotify verfügbare Songs mit exaktem Titel und Hauptkünstler. Keine Songs aus der Favoritenliste. ' +
+    'Passe die Auswahl an den Geschmack an – aber bring auch Überraschungen, nicht nur die offensichtlichsten Hits.';
   const { data, sources } = await generateJson<{ items: DiscoverySuggestion[] }>({
-    system:
-      'Du bist ein Musik-Scout. Recherchiere mit der Google-Suche aktuelle Charts, TikTok-Trends und Neuerscheinungen. ' +
-      'Nenne nur echte, auf Spotify verfügbare Songs mit exaktem Titel und Hauptkünstler. Keine Songs aus der Favoritenliste. ' +
-      'Passe die Auswahl an den Geschmack an – aber bring auch Überraschungen, nicht nur die offensichtlichsten Hits.',
-    prompt:
-      `Heute ist ${today}. Ziel: ${focus}\n` +
-      `Lieblingskünstler: ${taste.topArtists.slice(0, 15).join(', ') || 'unbekannt'}\n` +
-      `Lieblings-Genres: ${taste.genres.join(', ') || 'gemischt'}\n` +
-      `Aktuelle Favoriten (nicht vorschlagen): ${taste.favorites.slice(0, 25).join('; ')}\n` +
-      (taste.vibe ? `Gewünschter Vibe: ${taste.vibe}\n` : '') +
-      `Gib ${count} Vorschläge.`,
+    system: 'Du bist ein Musik-Scout. Recherchiere mit der Google-Suche aktuelle Charts, TikTok-Trends und Neuerscheinungen. ' + rules,
+    prompt: `Heute ist ${today}. Ziel: ${focus}\n` + tasteText,
+    withoutSearch: {
+      system: 'Du bist ein Musik-Scout mit enzyklopädischem Wissen (international und Deutschrap). ' + rules + ' Lieber ein bekannter Song, den es sicher gibt, als ein erfundener.',
+      prompt: `Ziel: ${focusOffline}\n` + tasteText,
+    },
     schema: discoverSchema,
     search: true,
     temperature: 0.9,

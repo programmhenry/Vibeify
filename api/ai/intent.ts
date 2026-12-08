@@ -4,7 +4,7 @@ import { handler, json, requireUser } from '../../server/http.js';
 import { GENRES, MOODS, SCENES, body, int, oneOf, str } from '../../server/validate.js';
 import type { Intent } from '../../src/engine/types.js';
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export const POST = handler(async (request) => {
   await requireUser(request);

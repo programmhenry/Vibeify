@@ -448,7 +448,48 @@ export const DISCOVER_STAGES: StageDef[] = [
   { id: 'resolve', label: 'Songs bei Spotify finden …', ms: 8_000 },
 ];
 
-/** Neue Songs von Gemini (mit Google-Suche), über die Spotify-Suche aufgelöst. 3 Tage gecacht. */
+/** Echte Neuerscheinungen (letzte 90 Tage) der Lieblingskünstler, direkt von Spotify. */
+async function releasesFromArtists(steps: Steps, max = 30): Promise<DiscoveryItem[]> {
+  const [short, medium] = await Promise.all([spotify.topArtists('short_term').catch(() => []), spotify.topArtists('medium_term').catch(() => [])]);
+  const seenArtist = new Set<string>();
+  const artists = [...short, ...medium].filter((a) => !seenArtist.has(a.id) && seenArtist.add(a.id)).slice(0, 24);
+  const cutoff = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+  const releases: spotify.Release[] = [];
+  let cursor = 0;
+  let done = 0;
+  const worker = async () => {
+    while (cursor < artists.length) {
+      const a = artists[cursor++];
+      const list = await spotify.artistReleases(a.id).catch(() => []);
+      releases.push(...list.filter((r) => r.releaseDate >= cutoff).slice(0, 3));
+      steps.count(++done, artists.length, `Neuerscheinungen deiner Künstler … ${done} von ${artists.length}`);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  const unique = [...new Map(releases.map((r) => [r.id, r])).values()].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)).slice(0, max);
+  steps.step('resolve');
+  const liked = new Set(getState().library.map((t) => t.id));
+  const nope = getState().feedback.nope;
+  const out: DiscoveryItem[] = [];
+  let i = 0;
+  let resolved = 0;
+  const trackWorker = async () => {
+    while (i < unique.length) {
+      const r = unique[i++];
+      const tracks = await spotify.releaseTracks(r).catch(() => []);
+      const t = tracks.find((x) => !liked.has(x.id) && !nope[x.id]);
+      if (t) {
+        const date = new Date(r.releaseDate).toLocaleDateString('de-DE', { day: 'numeric', month: 'long' });
+        out.push({ track: { ...t, addedAt: new Date().toISOString() }, why: `Neu von ${r.artist} · ${date}`, kind: 'new' });
+      }
+      steps.count(++resolved, unique.length, `Songs laden … ${resolved} von ${unique.length}`);
+    }
+  };
+  await Promise.all([trackWorker(), trackWorker(), trackWorker()]);
+  return out.sort((a, b) => (b.track.album.releaseDate ?? '').localeCompare(a.track.album.releaseDate ?? ''));
+}
+
+/** Neue Songs von Gemini (mit Google-Suche, sonst aus ihrem Musikwissen), über die Spotify-Suche aufgelöst. 3 Tage gecacht. */
 export function discoveries(
   mode: DiscoverMode,
   force = false,
@@ -463,6 +504,18 @@ export function discoveries(
   if (key && discoveryRuns[key]) return discoveryRuns[key]!;
   const run = (async () => {
     steps.step('ai');
+    // „Neu“: zuerst echte Neuerscheinungen von Spotify; die KI ergänzt nur, wenn es wenige sind.
+    let fresh: DiscoveryItem[] = [];
+    if (mode === 'new' && !vibe) {
+      fresh = await releasesFromArtists(steps).catch(() => []);
+      if (fresh.length >= 12) {
+        const discoveriesState = { ...getState().discoveries, new: { at: Date.now(), items: fresh } };
+        setState({ discoveries: discoveriesState });
+        void persist('discoveries', discoveriesState);
+        return fresh;
+      }
+      steps.step('ai', 'KI ergänzt weitere neue Songs …');
+    }
     let items: ai.Suggestion[];
     try {
       ({ items } = await ai.discoverSongs(tasteOverride ?? taste(vibe), mode, count));
@@ -470,14 +523,15 @@ export function discoveries(
       // KI-Limit: lieber ältere Vorschläge zeigen als gar nichts.
       const nope = getState().feedback.nope;
       const stale = cached?.items.filter((d) => !nope[d.track.id]) ?? [];
+      if (fresh.length) return fresh;
       if (ai.isAiLimit(e) && !vibe && stale.length) return stale;
       throw e;
     }
     steps.step('resolve');
     const liked = new Set(getState().library.map((t) => t.id));
     const nope = getState().feedback.nope;
-    const out: DiscoveryItem[] = [];
-    const seen = new Set<string>();
+    const out: DiscoveryItem[] = [...fresh];
+    const seen = new Set<string>(fresh.map((d) => d.track.id));
     let cursor = 0;
     let resolved = 0;
     const worker = async () => {
