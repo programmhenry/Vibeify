@@ -14,7 +14,7 @@ export function fit(dna: SongDna | undefined, intent: Intent): number {
 
   if (intent.genres.length) f *= dna.genres.some((g) => intent.genres.includes(g)) ? 1.15 : 0.3;
   if (intent.scenes.length) f *= dna.scenes.some((s) => intent.scenes.includes(s)) ? 1.2 : 0.55;
-  if (intent.moods.length) f *= intent.moods.includes(dna.mood) ? 1.15 : 0.8;
+  if (intent.moods.length) f *= intent.moods.includes(dna.mood) ? 1.15 : intent.strictMood ? 0.35 : 0.8;
   if (intent.bangerBias) f *= 1 + 0.25 * dna.viral + (dna.energy >= 4 ? 0.15 : 0);
   return f;
 }

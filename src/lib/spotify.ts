@@ -13,8 +13,14 @@ export class SpotifyError extends Error {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Im Browser kommt das Token aus dem PKCE-Login; die Server-Automatik setzt ihr eigenes.
+let tokenProvider: () => Promise<string> = accessToken;
+export const setTokenProvider = (fn: () => Promise<string>) => {
+  tokenProvider = fn;
+};
+
 export async function sp<T = any>(path: string, init: RequestInit = {}, attempt = 0): Promise<T> {
-  const token = await accessToken();
+  const token = await tokenProvider();
   const res = await fetch(path.startsWith('http') ? path : `${API}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, ...(init.body && typeof init.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
@@ -201,6 +207,12 @@ export async function replaceItems(playlistId: string, uris: string[]) {
   if (!uris.length) throw new Error('Leere Liste: Playlist wird nicht geleert.');
   await sp(`/playlists/${playlistId}/items`, { method: 'PUT', body: JSON.stringify({ uris: uris.slice(0, 100) }) });
   for (let i = 100; i < uris.length; i += 100)
+    await sp(`/playlists/${playlistId}/items`, { method: 'POST', body: JSON.stringify({ uris: uris.slice(i, i + 100) }) });
+}
+
+/** Hängt Songs ans Ende an (in 100er-Blöcken), ohne Bestehendes anzufassen. */
+export async function appendItems(playlistId: string, uris: string[]) {
+  for (let i = 0; i < uris.length; i += 100)
     await sp(`/playlists/${playlistId}/items`, { method: 'POST', body: JSON.stringify({ uris: uris.slice(i, i + 100) }) });
 }
 

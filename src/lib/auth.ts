@@ -41,9 +41,20 @@ async function challenge(verifier: string) {
   return btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export async function startLogin() {
+const PURPOSE_KEY = 'vibeify.purpose';
+let serverGrant: Tokens | null = null;
+/** Token-Paar, das gerade für die Hintergrund-Automatik geholt wurde (einmalig abholbar). */
+export function takeServerGrant() {
+  const g = serverGrant;
+  serverGrant = null;
+  return g;
+}
+
+/** purpose 'server': eigene Freigabe für die Automatik, damit Server und Browser getrennte Token-Ketten haben. */
+export async function startLogin(purpose: 'app' | 'server' = 'app') {
   const verifier = randomString(96);
   sessionStorage.setItem(VERIFIER_KEY, verifier);
+  sessionStorage.setItem(PURPOSE_KEY, purpose);
   const params = new URLSearchParams({
     client_id: clientId(),
     response_type: 'code',
@@ -84,6 +95,12 @@ export async function completeLoginFromUrl(): Promise<Tokens | null> {
   if (!verifier) throw new Error('Anmeldung abgelaufen, bitte nochmal.');
   const tokens = await tokenRequest({ grant_type: 'authorization_code', code: code!, redirect_uri: redirectUri(), code_verifier: verifier });
   sessionStorage.removeItem(VERIFIER_KEY);
+  const purpose = sessionStorage.getItem(PURPOSE_KEY);
+  sessionStorage.removeItem(PURPOSE_KEY);
+  if (purpose === 'server' && loadTokens()) {
+    serverGrant = tokens; // nicht im Browser speichern, geht direkt an den Server
+    return null;
+  }
   saveTokens(tokens);
   return tokens;
 }

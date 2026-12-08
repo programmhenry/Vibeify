@@ -65,6 +65,8 @@ export interface Intent {
   bangerBias?: boolean; // virale Hits, Flammen und hohe Energie bevorzugen
   addedBetween?: [string, string]; // ISO-Daten, für Zeitkapseln
   minAgeDays?: number; // nur Songs, die mindestens so lange geliked sind
+  artists?: string[]; // Künstlernamen (klein), die zum Vibe gehören und bevorzugt werden
+  strictMood?: boolean; // Stimmung zählt stark (z. B. beim Erweitern einer sentimentalen Playlist)
 }
 
 export interface EngineInput {

@@ -29,10 +29,12 @@ export function buildMix(input: EngineInput, intent: Intent, rng: Rng = defaultR
   const status = classify(input.signals);
   const target = Math.max(1, Math.round(intent.length * (1 - intent.discoveryShare)));
 
+  const affinity = new Set(intent.artists ?? []);
   const scored: PickedTrack[] = [];
   for (const t of input.library) {
     if (exclude.has(t.id) || !eligible(t, intent, now)) continue;
-    const f = fit(input.dna[t.id], intent);
+    let f = fit(input.dna[t.id], intent);
+    if (affinity.size && t.artists.some((a) => affinity.has(a.name.toLowerCase()))) f *= 1.6;
     if (f < MIN_FIT) continue;
     const s = status(t.id);
     const score =

@@ -6,7 +6,7 @@ import * as spotify from './spotify';
 import * as ai from './ai';
 import { makeCover } from './cover';
 import { buildMix, mergeDiscoveries } from '../engine/mix';
-import { dailySurprise, monthName, monthlyMix, refreshPlaylist, topGenres, type RefreshPlan } from '../engine/auto';
+import { dailySurprise, extendPlaylist, monthName, monthlyMix, refreshPlaylist, topGenres, vibeFromTracks, type RefreshPlan } from '../engine/auto';
 import { pulse } from '../engine/status';
 import { PRESETS, presetForPlaylistName } from '../engine/presets';
 import type { EngineInput, Feedback, Intent, ListeningSignals, PickedTrack, SongDna, SuggestionHistory, Track } from '../engine/types';
@@ -44,6 +44,7 @@ interface AutoState {
   dailyDate?: string;
   monthly: Record<string, { id: string; url?: string }>;
   backups: Record<string, { uris: string[]; at: number; name: string }>;
+  extensions?: Record<string, { before: string[]; added: number; at: number }>;
 }
 
 export interface State {
@@ -66,6 +67,7 @@ export interface State {
   saved: SavedMix[];
   playlists: spotify.PlaylistInfo[];
   toast?: { text: string; tone?: 'ok' | 'error'; href?: string };
+  automation: { available: boolean; enabled: boolean; lastRun?: { at: number; ok: boolean; result: string } | null; loaded: boolean };
 }
 
 const emptySignals: ListeningSignals = { topShort: [], topMedium: [], topLong: [], recent: [] };
@@ -87,6 +89,7 @@ let state: State = {
   auto: { monthly: {}, backups: {} },
   saved: [],
   playlists: [],
+  automation: { available: false, enabled: false, loaded: false },
 };
 
 const listeners = new Set<() => void>();
@@ -161,6 +164,8 @@ export async function init() {
 
   try {
     setState({ me: await spotify.getMe() });
+    const grant = auth.takeServerGrant();
+    if (grant) void registerAutomation(grant.refresh);
   } catch (e) {
     if (e instanceof spotify.SpotifyError && e.status === 401) {
       auth.logout();
@@ -191,7 +196,8 @@ export function sync(): Promise<void> {
       await syncLibrary();
       await syncSignals();
       // Automatik erst, wenn die Playlists sicher geladen sind (sonst würde sie in gelöschte Playlists schreiben).
-      void Promise.all([enrichDna(), loadPlaylists()]).then(([, ok]) => {
+      // Erst den Stand der Server-Automatik holen, damit der Browser nichts doppelt erledigt.
+      void Promise.all([enrichDna(), loadPlaylists(), pullAutomation()]).then(([, ok]) => {
         if (ok) return runAutomations();
       });
     } catch (e) {
@@ -383,13 +389,13 @@ export function taste(vibe?: string): ai.Taste {
 const discoveryRuns: Partial<Record<DiscoverMode, Promise<DiscoveryItem[]>>> = {};
 
 /** Neue Songs von Gemini (mit Google-Suche), über die Spotify-Suche aufgelöst. 3 Tage gecacht. */
-export function discoveries(mode: DiscoverMode, force = false, vibe?: string): Promise<DiscoveryItem[]> {
+export function discoveries(mode: DiscoverMode, force = false, vibe?: string, tasteOverride?: ai.Taste): Promise<DiscoveryItem[]> {
   const cached = getState().discoveries[mode];
   if (!force && !vibe && cached && Date.now() - cached.at < 3 * 86_400_000 && cached.items.length) return Promise.resolve(cached.items);
   const key = vibe ? undefined : mode;
   if (key && discoveryRuns[key]) return discoveryRuns[key]!;
   const run = (async () => {
-    const { items } = await ai.discoverSongs(taste(vibe), mode, 30);
+    const { items } = await ai.discoverSongs(tasteOverride ?? taste(vibe), mode, 30);
     const liked = new Set(getState().library.map((t) => t.id));
     const nope = getState().feedback.nope;
     const out: DiscoveryItem[] = [];
@@ -714,3 +720,171 @@ export async function saveCapsule(label: string, tracks: Track[]) {
   };
   return saveMix(mix, 'capsule');
 }
+
+// ---------- Playlist erweitern (anhängen statt ersetzen) ----------
+
+/** Song-DNA für Playlist-Songs nachholen, die nicht in den Likes sind. */
+async function ensureDna(tracks: Track[]) {
+  const missing = tracks.filter((t) => !getState().dna[t.id]).slice(0, 240);
+  for (let i = 0; i < missing.length; i += 120) {
+    try {
+      const dna = { ...getState().dna, ...(await ai.classify(missing.slice(i, i + 120))) };
+      setState({ dna });
+      await persist('dna', dna);
+    } catch {
+      break; // ohne DNA geht es trotzdem, nur ungenauer
+    }
+  }
+}
+
+export interface ExtendPlan {
+  intent: Intent;
+  add: PickedTrack[];
+}
+
+/** Schlägt `count` neue Songs im Vibe der Playlist vor: ~60 % aus den Likes, ~40 % neu entdeckt. */
+export async function planExtend(h: PlaylistHealth, count = 20): Promise<ExtendPlan> {
+  await ensureDna(h.tracks);
+  const intent = vibeFromTracks(h.playlist.name, h.tracks, getState().dna);
+
+  const inPlaylist = new Set(h.tracks.map((t) => t.id));
+  const artistCounts = new Map<string, number>();
+  for (const t of h.tracks) if (t.artists[0]) artistCounts.set(t.artists[0].name, (artistCounts.get(t.artists[0].name) ?? 0) + 1);
+  const topArtists = [...artistCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([n]) => n);
+  const [lo, hi] = intent.energy;
+  const vibe = `Erweitere „${h.playlist.name}“ im exakt gleichen Vibe: Stimmung ${intent.moods.join('/') || 'gemischt'}, Energie ${Math.round(lo)}–${Math.round(hi)} von 5, Genres ${intent.genres.join(', ') || 'gemischt'}. Keine Songs, die schon drin sind.`;
+  const playlistTaste: ai.Taste = {
+    topArtists,
+    genres: intent.genres,
+    favorites: [...h.tracks].sort(() => Math.random() - 0.5).slice(0, 30).map((t) => `${t.name} – ${t.artists[0]?.name ?? ''}`),
+    vibe,
+  };
+  const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 30_000));
+  const found = await Promise.race([discoveries('similar', true, vibe, playlistTaste).catch(() => [] as []), timeout]);
+  const disc = asPicks(found.filter((d) => !inPlaylist.has(d.track.id)))
+    .sort(() => Math.random() - 0.5)
+    .slice(0, Math.round(count * intent.discoveryShare));
+  // Findet die Suche wenig, füllen passende Likes den Rest auf.
+  const lib = extendPlaylist(engineInput(), h.tracks, intent, count - disc.length);
+  return { intent, add: mergeDiscoveries(lib, disc, count) };
+}
+
+/** Hängt die Vorschläge an. Die vorherige Version wird gemerkt, damit „Rückgängig“ geht. */
+export async function applyExtend(h: PlaylistHealth, add: PickedTrack[]) {
+  const uris = add.map((p) => p.track.uri);
+  if (!uris.length) throw new Error('Keine Songs ausgewählt.');
+  const { uris: before, unsupported } = await spotify.playlistSnapshot(h.playlist.id);
+  await spotify.appendItems(h.playlist.id, uris);
+  if (!unsupported) {
+    const extensions = { ...(getState().auto.extensions ?? {}), [h.playlist.id]: { before, added: uris.length, at: Date.now() } };
+    const auto = { ...getState().auto, extensions };
+    setState({ auto });
+    await persist('auto', auto);
+  }
+  recordSuggested(add.filter((p) => p.source === 'library').map((p) => p.track.id));
+  void loadPlaylists();
+  toast(`„${h.playlist.name}“ hat ${uris.length} neue Songs.`, { href: `https://open.spotify.com/playlist/${h.playlist.id}` });
+}
+
+export async function undoExtend(playlistId: string) {
+  const ext = getState().auto.extensions?.[playlistId];
+  if (!ext) return;
+  await spotify.replaceItems(playlistId, ext.before);
+  const extensions = { ...(getState().auto.extensions ?? {}) };
+  delete extensions[playlistId];
+  const auto = { ...getState().auto, extensions };
+  setState({ auto });
+  await persist('auto', auto);
+  void loadPlaylists();
+}
+
+// ---------- Hintergrund-Automatik (Vercel Cron + Upstash Redis) ----------
+
+async function autoApi<T>(method: 'GET' | 'POST' | 'DELETE', path: string, payload?: unknown): Promise<T> {
+  const res = await fetch(`/api/auto/${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await auth.accessToken()}` },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Automatik-Fehler ${res.status}`);
+  return data as T;
+}
+
+interface ServerAutoState {
+  available: boolean;
+  enabled: boolean;
+  lastRun?: State['automation']['lastRun'];
+  state?: { history?: SuggestionHistory; dailySeen?: string[]; auto?: { dailyPlaylistId?: string; dailyDate?: string; monthly?: AutoState['monthly'] } };
+}
+
+/** Holt den Stand der Server-Automatik und übernimmt, was sie inzwischen erledigt hat. */
+export async function pullAutomation() {
+  try {
+    const r = await autoApi<ServerAutoState>('GET', 'state');
+    setState({ automation: { available: r.available, enabled: r.enabled, lastRun: r.lastRun, loaded: true } });
+    const remote = r.state;
+    if (!r.enabled || !remote) return;
+    const s = getState();
+    const history = { ...s.history };
+    for (const [id, times] of Object.entries(remote.history ?? {})) history[id] = [...new Set([...(history[id] ?? []), ...times])].sort().slice(-6);
+    const ra = remote.auto ?? {};
+    const serverNewer = (ra.dailyDate ?? '') > (s.auto.dailyDate ?? '');
+    const auto: AutoState = {
+      ...s.auto,
+      ...(serverNewer ? { dailyDate: ra.dailyDate, dailyPlaylistId: ra.dailyPlaylistId ?? s.auto.dailyPlaylistId } : {}),
+      monthly: { ...(ra.monthly ?? {}), ...s.auto.monthly },
+    };
+    const dailySeen = serverNewer && remote.dailySeen ? remote.dailySeen : s.dailySeen;
+    setState({ history, auto, dailySeen });
+    await Promise.all([persist('history', history), persist('auto', auto), persist('dailySeen', dailySeen)]);
+  } catch {
+    setState({ automation: { ...getState().automation, loaded: true } });
+  }
+}
+
+/** Startet die zweite Spotify-Freigabe nur für den Server (eigene Token-Kette). */
+export const enableAutomation = () => auth.startLogin('server');
+
+async function registerAutomation(refresh: string) {
+  try {
+    await autoApi('POST', 'register', { refresh, clientId: auth.clientId() });
+    setState({ automation: { ...getState().automation, available: true, enabled: true } });
+    await pushAutomation();
+    toast('Automatik ist an: Vibeify erneuert deine Playlists jetzt auch, wenn die App zu ist.');
+  } catch (e) {
+    toast(`Automatik konnte nicht eingeschaltet werden: ${(e as Error).message}`, { tone: 'error' });
+  }
+}
+
+export async function disableAutomation() {
+  await autoApi('DELETE', 'register');
+  setState({ automation: { ...getState().automation, enabled: false } });
+  toast('Automatik ist aus. Playlists werden nur noch beim Öffnen erneuert.');
+}
+
+/** Schickt DNA, Feedback und Verlauf an den Server, damit der nächtliche Lauf dieselben Daten nutzt. */
+async function pushAutomation() {
+  const s = getState();
+  if (!s.automation.enabled) return;
+  await autoApi('POST', 'state', {
+    dna: s.dna,
+    feedback: s.feedback,
+    history: s.history,
+    dailySeen: s.dailySeen,
+    auto: { dailyDate: s.auto.dailyDate, dailyPlaylistId: s.auto.dailyPlaylistId, monthly: s.auto.monthly },
+  }).catch(() => {});
+}
+
+// Änderungen an diesen Daten gesammelt (alle 10 s höchstens einmal) hochladen.
+let pushTimer: ReturnType<typeof setTimeout> | undefined;
+let lastPushed: unknown[] = [];
+listeners.add(() => {
+  const s = getState();
+  if (!s.automation.enabled) return;
+  const watched = [s.dna, s.feedback, s.history, s.dailySeen, s.auto];
+  if (watched.every((v, i) => v === lastPushed[i])) return;
+  lastPushed = watched;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => void pushAutomation(), 10_000);
+});

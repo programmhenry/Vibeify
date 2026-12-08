@@ -1,21 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, Shuffle } from 'lucide-react';
 import { TrackRow } from '../components/TrackRow';
-import { Art, Button, Card, Cover, Progress, SectionTitle, fmt } from '../components/ui';
+import { Art, Button, Card, Cover, Progress, SectionTitle, Segmented, fmt } from '../components/ui';
 import type { RefreshPlan } from '../engine/auto';
 import { presetForPlaylistName } from '../engine/presets';
 import { href } from '../lib/router';
 import type { PlaylistInfo } from '../lib/spotify';
 import {
+  applyExtend,
   applyRefresh,
   getState,
   loadPlaylists,
   paletteFor,
+  planExtend,
   planRefresh,
   playlistHealth,
   toast,
+  undoExtend,
   undoRefresh,
   useStore,
+  type ExtendPlan,
   type PlaylistHealth,
 } from '../lib/store';
 
@@ -149,7 +153,7 @@ export function Playlists() {
     <div className={PAGE}>
       <header>
         <h1 className="tight text-[40px] font-extrabold leading-none md:text-[64px]">Playlists.</h1>
-        <p className="mt-3 text-[17px] font-medium text-muted md:text-[19px]">Deine eigenen Playlists – mit Dauerschleife-Check.</p>
+        <p className="mt-3 text-[17px] font-medium text-muted md:text-[19px]">Erweitern im selben Vibe oder totgehörte Songs austauschen.</p>
       </header>
 
       <section className="mt-8" aria-label="Deine Playlists">
@@ -166,10 +170,10 @@ export function Playlists() {
                   </div>
                   <a
                     href={href(`/playlist/${playlist.id}`)}
-                    aria-label={`„${playlist.name}“ auffrischen`}
+                    aria-label={`„${playlist.name}“ öffnen`}
                     className="inline-flex min-h-11 items-center justify-center rounded-full bg-line px-3 text-[13px] font-semibold text-accent transition hover:bg-accent-soft sm:px-5 sm:text-[15px]"
                   >
-                    Auffrischen
+                    {presetForPlaylistName(playlist.name) ? 'Auffrischen' : 'Erweitern'}
                   </a>
                 </li>
               ))}
@@ -223,85 +227,35 @@ export function PlaylistDetail({ id }: { id: string }) {
   );
 }
 
+type Mode = 'extend' | 'refresh';
+
 function PlaylistPreview({ playlist }: { playlist: PlaylistInfo }) {
   const id = playlist.id;
-  const backup = useStore((s) => s.auto.backups[id]);
-  const [preview, setPreview] = useState<{ health: PlaylistHealth; plan: RefreshPlan } | null>(null);
+  const [health, setHealth] = useState<PlaylistHealth | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const [busy, setBusy] = useState<'apply' | 'undo' | null>(null);
-  const mutationInFlight = useRef(false);
+  // Gym/Running & Co. werden aufgefrischt, alles andere (z. B. sentimentale Playlists) erweitert.
+  const [mode, setMode] = useState<Mode>(presetForPlaylistName(playlist.name) ? 'refresh' : 'extend');
 
   useEffect(() => {
     let active = true;
     const info = getState().playlists.find((p) => p.id === id);
     if (!info) return;
-    void Promise.resolve().then(async () => {
-      if (!active) return;
-      try {
-        const health = await playlistHealth(info);
-        if (active) setPreview({ health, plan: planRefresh(health).plan });
-      } catch (error) {
-        if (active) setError(error instanceof Error ? error.message : 'Der Playlist-Check konnte nicht geladen werden.');
-      }
-    });
+    playlistHealth(info).then(
+      (h) => active && setHealth(h),
+      (e: unknown) => active && setError(e instanceof Error ? e.message : 'Die Playlist konnte nicht geladen werden.'),
+    );
     return () => {
       active = false;
     };
   }, [id, revision]);
 
   const reload = () => {
-    setPreview(null);
+    setHealth(null);
     setError(null);
-    setRevision((current) => current + 1);
+    setRevision((r) => r + 1);
   };
 
-  const mutate = async (action: 'apply' | 'undo') => {
-    if (mutationInFlight.current) return;
-
-    if (action === 'apply') {
-      if (!preview) return;
-      const { removed, add } = preview.plan;
-      if (!window.confirm(`„${playlist.name}“ auffrischen? ${fmt(removed.length)} Songs fliegen raus, ${fmt(add.length)} kommen neu dazu.`)) return;
-    } else {
-      if (!backup || !window.confirm(`Die Originalversion von „${playlist.name}“ mit ${fmt(backup.uris.length)} Songs wiederherstellen?`)) return;
-    }
-
-    mutationInFlight.current = true;
-    setBusy(action);
-    try {
-      if (action === 'undo') {
-        await undoRefresh(id);
-        void requestCatalog().catch(() => undefined);
-      } else if (preview) {
-        await applyRefresh(preview.health, preview.plan);
-      }
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Die Änderung konnte nicht gespeichert werden.', { tone: 'error' });
-    } finally {
-      mutationInFlight.current = false;
-      setBusy(null);
-      reload();
-    }
-  };
-
-  const reshuffle = () => {
-    if (!preview) return;
-    try {
-      setPreview({ health: preview.health, plan: planRefresh(preview.health).plan });
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Die Vorschläge konnten nicht neu gemischt werden.', { tone: 'error' });
-    }
-  };
-
-  const removeSuggestion = (index: number) => {
-    setPreview((current) => current && {
-      ...current,
-      plan: { ...current.plan, add: current.plan.add.filter((_, i) => i !== index) },
-    });
-  };
-
-  const plan = preview?.plan;
   return (
     <div className={PAGE}>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:gap-7 md:gap-9">
@@ -311,21 +265,204 @@ function PlaylistPreview({ playlist }: { playlist: PlaylistInfo }) {
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <div className="hidden sm:block"><BackLink /></div>
             <h1 className="tight break-words text-[28px] font-extrabold leading-none md:text-[56px]">{playlist.name}</h1>
-            {preview && <p className="text-sm font-semibold text-loop-ink md:text-base">{Math.round(preview.health.loopShare * 100)} % Dauerschleife</p>}
+            {health && (
+              <p className="text-sm font-semibold text-muted md:text-base">
+                {fmt(health.tracks.length)} Songs · <span className="text-loop-ink">{Math.round(health.loopShare * 100)} % Dauerschleife</span>
+              </p>
+            )}
           </div>
         </div>
       </header>
 
-      <div className="mt-6 flex flex-wrap gap-2.5">
-        <Button
-          variant="accent"
-          busy={busy === 'apply'}
-          disabled={busy !== null || !plan || (!plan.removed.length && !plan.add.length)}
-          onClick={() => void mutate('apply')}
-        >
+      <Segmented
+        className="mt-6 max-w-[360px]"
+        value={mode}
+        onChange={setMode}
+        options={[
+          { value: 'extend', label: 'Erweitern' },
+          { value: 'refresh', label: 'Auffrischen' },
+        ]}
+      />
+      <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-muted">
+        {mode === 'extend'
+          ? 'Mehr vom selben Gefühl: Vibeify liest Stimmung, Energie und Künstler der Playlist und hängt passende Songs hinten an. Nichts wird entfernt.'
+          : 'Banger (Flamme) und Vergessenes bleiben, totgehörte Songs werden ersetzt. Die Originalversion wird gesichert.'}
+      </p>
+
+      {error ? (
+        <Card className="mt-6 p-5 md:p-6">
+          <p role="alert" className="text-muted">{error}</p>
+          <Button variant="soft" className="mt-3" onClick={reload}>Erneut versuchen</Button>
+        </Card>
+      ) : !health ? (
+        <div className="mt-6"><CatalogSkeleton /></div>
+      ) : mode === 'extend' ? (
+        <ExtendPanel key={`e${revision}`} health={health} onDone={reload} />
+      ) : (
+        <RefreshPanel key={`r${revision}`} health={health} onDone={reload} />
+      )}
+    </div>
+  );
+}
+
+const MOOD_DE: Record<string, string> = {
+  aggressive: 'aggressiv', hype: 'hype', happy: 'fröhlich', confident: 'selbstbewusst', chill: 'chillig',
+  melancholic: 'melancholisch', dark: 'düster', romantic: 'romantisch', dreamy: 'verträumt',
+};
+
+function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () => void }) {
+  const id = health.playlist.id;
+  const ext = useStore((s) => s.auto.extensions?.[id]);
+  const [count, setCount] = useState<'10' | '20' | '30'>('20');
+  const [plan, setPlan] = useState<ExtendPlan | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'apply' | 'undo' | null>(null);
+  const [round, setRound] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    planExtend(health, Number(count)).then(
+      (p) => active && (setPlan(p), setLoading(false)),
+      (e: unknown) => active && (setError(e instanceof Error ? e.message : 'Keine Vorschläge gefunden.'), setLoading(false)),
+    );
+    return () => {
+      active = false;
+    };
+  }, [health, count, round]);
+
+  const apply = async () => {
+    if (!plan?.add.length) return;
+    if (!window.confirm(`${plan.add.length} Songs an „${health.playlist.name}“ anhängen?`)) return;
+    setBusy('apply');
+    try {
+      await applyExtend(health, plan.add);
+      onDone();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Das hat nicht geklappt.', { tone: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const undo = async () => {
+    if (!ext || !window.confirm(`Die letzte Erweiterung (${ext.added} Songs) zurücknehmen? „${health.playlist.name}“ wird auf den Stand davor gesetzt.`)) return;
+    setBusy('undo');
+    try {
+      await undoExtend(id);
+      onDone();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Das hat nicht geklappt.', { tone: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const vibe = plan?.intent;
+  const fromLikes = plan?.add.filter((p) => p.source === 'library').length ?? 0;
+  return (
+    <>
+      <div className="mt-5 flex flex-wrap items-center gap-2.5">
+        <Button variant="accent" busy={busy === 'apply'} disabled={busy !== null || loading || !plan?.add.length} onClick={() => void apply()}>
+          {plan?.add.length ? `${plan.add.length} Songs hinzufügen` : 'Hinzufügen'}
+        </Button>
+        <Button variant="white" disabled={busy !== null || loading} icon={<Shuffle aria-hidden="true" className="size-4" />} onClick={() => setRound((r) => r + 1)}>
+          Andere Vorschläge
+        </Button>
+        <Segmented
+          className="w-[168px]"
+          value={count}
+          onChange={setCount}
+          options={[
+            { value: '10', label: '+10' },
+            { value: '20', label: '+20' },
+            { value: '30', label: '+30' },
+          ]}
+        />
+        {ext && (
+          <Button variant="ghost" busy={busy === 'undo'} disabled={busy !== null} onClick={() => void undo()}>
+            Letzte Erweiterung zurücknehmen
+          </Button>
+        )}
+      </div>
+
+      {vibe && (
+        <div className="mt-5 flex flex-wrap gap-2 text-[13px] font-semibold">
+          {vibe.moods.map((m) => <span key={m} className="rounded-full bg-accent-soft px-3 py-1 text-accent-ink">{MOOD_DE[m] ?? m}</span>)}
+          {vibe.genres.map((g) => <span key={g} className="rounded-full bg-line px-3 py-1 capitalize text-muted-2">{g}</span>)}
+          <span className="rounded-full bg-line px-3 py-1 text-muted-2">Energie {Math.round(vibe.energy[0])}–{Math.round(vibe.energy[1])}/5</span>
+        </div>
+      )}
+
+      <div className="mt-5">
+        {loading ? (
+          <div role="status">
+            <p className="mb-3 text-sm font-semibold text-accent">Vibeify hört sich die Playlist an und sucht passende Songs …</p>
+            <CatalogSkeleton />
+          </div>
+        ) : error ? (
+          <Card className="p-5 md:p-6"><p role="alert" className="text-muted">{error}</p></Card>
+        ) : plan?.add.length ? (
+          <Card className={`min-w-0 p-3 md:p-4 ${TRACK_TOUCH_TARGETS}`}>
+            <div className="flex items-baseline justify-between gap-3 px-2 pt-1">
+              <SectionTitle>Neu dazu</SectionTitle>
+              <span className="text-[13px] text-muted">{fromLikes} aus deinen Likes · {plan.add.length - fromLikes} neu entdeckt</span>
+            </div>
+            {plan.add.map((pick, index) => (
+              <TrackRow
+                key={pick.track.id}
+                pick={pick}
+                compact
+                onRemove={busy ? undefined : () => setPlan((p) => p && { ...p, add: p.add.filter((_, i) => i !== index) })}
+              />
+            ))}
+          </Card>
+        ) : (
+          <Card className="p-5 text-muted md:p-6">Gerade nichts Passendes gefunden. Probier „Andere Vorschläge“.</Card>
+        )}
+      </div>
+    </>
+  );
+}
+
+function RefreshPanel({ health, onDone }: { health: PlaylistHealth; onDone: () => void }) {
+  const playlist = health.playlist;
+  const id = playlist.id;
+  const backup = useStore((s) => s.auto.backups[id]);
+  const [plan, setPlan] = useState<RefreshPlan>(() => planRefresh(health).plan);
+  const [busy, setBusy] = useState<'apply' | 'undo' | null>(null);
+  const mutationInFlight = useRef(false);
+
+  const mutate = async (action: 'apply' | 'undo') => {
+    if (mutationInFlight.current) return;
+    if (action === 'apply') {
+      if (!window.confirm(`„${playlist.name}“ auffrischen? ${fmt(plan.removed.length)} Songs fliegen raus, ${fmt(plan.add.length)} kommen neu dazu.`)) return;
+    } else if (!backup || !window.confirm(`Die Originalversion von „${playlist.name}“ mit ${fmt(backup.uris.length)} Songs wiederherstellen?`)) return;
+
+    mutationInFlight.current = true;
+    setBusy(action);
+    try {
+      if (action === 'undo') await undoRefresh(id);
+      else await applyRefresh(health, plan);
+      void requestCatalog().catch(() => undefined);
+      onDone();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Die Änderung konnte nicht gespeichert werden.', { tone: 'error' });
+    } finally {
+      mutationInFlight.current = false;
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="mt-5 flex flex-wrap gap-2.5">
+        <Button variant="accent" busy={busy === 'apply'} disabled={busy !== null || (!plan.removed.length && !plan.add.length)} onClick={() => void mutate('apply')}>
           Jetzt auffrischen
         </Button>
-        <Button variant="white" disabled={busy !== null || !plan} icon={<Shuffle aria-hidden="true" className="size-4" />} onClick={reshuffle}>
+        <Button variant="white" disabled={busy !== null} icon={<Shuffle aria-hidden="true" className="size-4" />} onClick={() => setPlan(planRefresh(health).plan)}>
           Neu würfeln
         </Button>
         {backup && (
@@ -334,56 +471,47 @@ function PlaylistPreview({ playlist }: { playlist: PlaylistInfo }) {
           </Button>
         )}
       </div>
-      <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
-        Banger (Flamme) und Vergessenes bleiben, totgehörte Songs werden ersetzt. Die alte Version wird gesichert.
-      </p>
 
-      {plan ? (
-        <div className="mt-7 grid items-start gap-5 md:grid-cols-2">
-          <Card className={`min-w-0 p-3 md:p-4 ${TRACK_TOUCH_TARGETS}`}>
-            <div className="px-2 pt-1"><SectionTitle>Bleibt</SectionTitle></div>
-            {plan.keep.length ? plan.keep.map((pick, index) => (
-              <TrackRow key={`${pick.track.id}-${index}`} pick={pick} compact />
-            )) : <p className="px-2 pb-2 text-sm text-muted">Kein Song bleibt im Vorschlag.</p>}
-          </Card>
-          <Card className={`min-w-0 p-3 md:p-4 ${TRACK_TOUCH_TARGETS}`}>
-            <div className="px-2 pt-1"><SectionTitle>Neu dazu</SectionTitle></div>
-            {plan.add.length ? plan.add.map((pick, index) => (
-              <TrackRow key={pick.track.id} pick={pick} compact onRemove={busy ? undefined : () => removeSuggestion(index)} />
-            )) : <p className="px-2 pb-2 text-sm text-muted">Keine neuen Songs im Vorschlag.</p>}
-          </Card>
-          <Card className="min-w-0 px-4 md:col-span-2 md:px-6">
-            <details className="group">
-              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm font-semibold text-muted-2 [&::-webkit-details-marker]:hidden">
-                Fliegt raus ({fmt(plan.removed.length)})
-                <ChevronDown aria-hidden="true" className="size-4 shrink-0 transition group-open:rotate-180" />
-              </summary>
-              {plan.removed.length ? (
-                <ul className="divide-y divide-line border-t border-line pb-2">
-                  {plan.removed.map((track, index) => (
-                    <li key={`${track.id}-${index}`} className="flex min-w-0 items-center gap-3 py-2">
-                      <Art src={track.album.image} className="size-11" />
-                      <div className="min-w-0 text-muted">
-                        <p className="break-words text-[15px] font-semibold">{track.name}</p>
-                        <p className="break-words text-[13px]">{track.artists.map((artist) => artist.name).join(', ')}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              ) : <p className="pb-3 text-sm text-muted">Alle Songs können bleiben.</p>}
-            </details>
-          </Card>
-        </div>
-      ) : (
-        <div className="mt-7">
-          {error ? (
-            <Card className="p-5 md:p-6">
-              <p role="alert" className="text-muted">{error}</p>
-              <Button variant="soft" className="mt-3" disabled={busy !== null} onClick={reload}>Erneut versuchen</Button>
-            </Card>
-          ) : <CatalogSkeleton />}
-        </div>
-      )}
-    </div>
+      <div className="mt-7 grid items-start gap-5 md:grid-cols-2">
+        <Card className={`min-w-0 p-3 md:p-4 ${TRACK_TOUCH_TARGETS}`}>
+          <div className="px-2 pt-1"><SectionTitle>Bleibt</SectionTitle></div>
+          {plan.keep.length ? plan.keep.map((pick, index) => (
+            <TrackRow key={`${pick.track.id}-${index}`} pick={pick} compact />
+          )) : <p className="px-2 pb-2 text-sm text-muted">Kein Song bleibt im Vorschlag.</p>}
+        </Card>
+        <Card className={`min-w-0 p-3 md:p-4 ${TRACK_TOUCH_TARGETS}`}>
+          <div className="px-2 pt-1"><SectionTitle>Neu dazu</SectionTitle></div>
+          {plan.add.length ? plan.add.map((pick, index) => (
+            <TrackRow
+              key={pick.track.id}
+              pick={pick}
+              compact
+              onRemove={busy ? undefined : () => setPlan((p) => ({ ...p, add: p.add.filter((_, i) => i !== index) }))}
+            />
+          )) : <p className="px-2 pb-2 text-sm text-muted">Keine neuen Songs im Vorschlag.</p>}
+        </Card>
+        <Card className="min-w-0 px-4 md:col-span-2 md:px-6">
+          <details className="group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm font-semibold text-muted-2 [&::-webkit-details-marker]:hidden">
+              Fliegt raus ({fmt(plan.removed.length)})
+              <ChevronDown aria-hidden="true" className="size-4 shrink-0 transition group-open:rotate-180" />
+            </summary>
+            {plan.removed.length ? (
+              <ul className="divide-y divide-line border-t border-line pb-2">
+                {plan.removed.map((track, index) => (
+                  <li key={`${track.id}-${index}`} className="flex min-w-0 items-center gap-3 py-2">
+                    <Art src={track.album.image} className="size-11" />
+                    <div className="min-w-0 text-muted">
+                      <p className="break-words text-[15px] font-semibold">{track.name}</p>
+                      <p className="break-words text-[13px]">{track.artists.map((artist) => artist.name).join(', ')}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="pb-3 text-sm text-muted">Alle Songs können bleiben.</p>}
+          </details>
+        </Card>
+      </div>
+    </>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildMix, mergeDiscoveries } from './mix.js';
-import { dailySurprise, monthName, monthlyMix, refreshPlaylist } from './auto.js';
+import { dailySurprise, extendPlaylist, monthName, monthlyMix, refreshPlaylist, vibeFromTracks } from './auto.js';
 import { findDuplicates, normalizeTitle, timeCapsules } from './cleanup.js';
 import { classify, pulse } from './status.js';
 import { repetitionPenalty } from './score.js';
@@ -244,5 +244,22 @@ describe('Aufräumen', () => {
     expect(presetForPlaylistName('Gym')?.id).toBe('gym');
     expect(presetForPlaylistName('Running 2024')?.id).toBe('run');
     expect(presetForPlaylistName('Random')).toBeUndefined();
+  });
+});
+
+describe('Playlist erweitern', () => {
+  it('leitet den Vibe ab und ergänzt nur passende, neue Songs', () => {
+    const inp = input(2735);
+    // „sentimentale“ Playlist: ruhige, fröhliche R&B-/Pop-Songs
+    const current = inp.library.filter((t) => inp.dna[t.id].energy <= 2 && inp.dna[t.id].mood === 'happy').slice(0, 40);
+    const intent = vibeFromTracks('No Way Back', current, inp.dna);
+    expect(intent.energy[1]).toBeLessThanOrEqual(2.5);
+    expect(intent.moods).toEqual(['happy']);
+    const add = extendPlaylist(inp, current, intent, 20, seeded(7));
+    expect(add).toHaveLength(20);
+    const have = new Set(current.map((t) => t.id));
+    expect(add.every((p) => !have.has(p.track.id))).toBe(true);
+    const fits = add.filter((p) => inp.dna[p.track.id].energy <= 3 && inp.dna[p.track.id].mood === 'happy').length;
+    expect(fits).toBeGreaterThanOrEqual(16);
   });
 });

@@ -5,6 +5,8 @@ import { play } from '../lib/spotify';
 import { go, href } from '../lib/router';
 import {
   currentMonthName,
+  disableAutomation,
+  enableAutomation,
   currentMonthPlaylist,
   ensureDaily,
   ensureMonthly,
@@ -168,6 +170,7 @@ export function Start() {
       </section>
 
       <FreshAir playlists={playlists} meId={me?.id} />
+      <Automation />
     </div>
   );
 }
@@ -219,6 +222,49 @@ function FreshAir({ playlists, meId }: { playlists: { id: string; name: string; 
             </a>
           </div>
         ))}
+      </Card>
+    </section>
+  );
+}
+
+function Automation() {
+  const a = useStore((s) => s.automation);
+  const [busy, setBusy] = useState(false);
+  if (!a.loaded || !a.available) return null;
+  const last = a.lastRun;
+  return (
+    <section aria-label="Automatik">
+      <Card className="flex flex-col gap-4 p-6 md:flex-row md:items-center md:justify-between md:p-7">
+        <div className="max-w-xl">
+          <span className="text-[13px] font-semibold uppercase tracking-wider text-muted">Automatik im Hintergrund</span>
+          <p className="mt-1.5 text-[15px] leading-relaxed text-muted-2">
+            {a.enabled
+              ? 'An. Jeden Morgen gegen 6 Uhr erneuert Vibeify deine Tägliche Überraschung, am Monatsanfang kommt die Monats-Playlist. Auch wenn die App zu ist.'
+              : 'Aus. Playlists werden nur erneuert, wenn du Vibeify öffnest. Einschalten braucht eine zweite, eigene Spotify-Freigabe für den Server.'}
+          </p>
+          {a.enabled && last && (
+            <p className={`mt-1 text-[13px] ${last.ok ? 'text-muted' : 'text-loop-ink'}`}>
+              Letzter Lauf {new Date(last.at).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}: {last.result}
+            </p>
+          )}
+        </div>
+        <Button
+          variant={a.enabled ? 'soft' : 'dark'}
+          busy={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              if (a.enabled) await disableAutomation();
+              else await enableAutomation();
+            } catch (e) {
+              toast((e as Error).message, { tone: 'error' });
+              setBusy(false);
+            }
+            setBusy(false);
+          }}
+        >
+          {a.enabled ? 'Ausschalten' : 'Einschalten'}
+        </Button>
       </Card>
     </section>
   );

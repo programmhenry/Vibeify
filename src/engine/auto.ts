@@ -2,7 +2,7 @@ import { classify } from './status.js';
 import { feedbackFactor, freshness, repetitionPenalty } from './score.js';
 import { buildMix, mergeDiscoveries } from './mix.js';
 import { type Rng, defaultRng, shuffle, weightedSample } from './random.js';
-import type { EngineInput, Genre, Intent, PickedTrack, Track } from './types.js';
+import type { EngineInput, Genre, Intent, PickedTrack, SongDna, Track } from './types.js';
 
 const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 
@@ -133,4 +133,57 @@ export function refreshPlaylist(input: EngineInput, current: Track[], intent: In
     ? buildMix(input, { ...intent, length: need, discoveryShare: 0, loopShare: 0 }, rng, exclude).map((p) => ({ ...p, reason: 'Neu dazu' }))
     : [];
   return { keep: [...keep, ...keptLoops], add, removed };
+}
+
+// ---------- Playlist erweitern ----------
+
+const quantile = (xs: number[], q: number) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.round(q * (s.length - 1))))];
+};
+
+function topBy<T extends string>(values: T[], min: number, max: number): T[] {
+  const counts = new Map<T, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  return [...counts.entries()]
+    .filter(([, n]) => n / Math.max(1, values.length) >= min)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, max)
+    .map(([v]) => v);
+}
+
+/**
+ * Leitet den Vibe einer bestehenden Playlist aus ihrer Song-DNA ab:
+ * Energie-Korridor (20.–80. Perzentil), prägende Stimmungen, Genres, Szenen und Künstler.
+ */
+export function vibeFromTracks(name: string, tracks: Track[], dna: Record<string, SongDna>): Intent {
+  const known = tracks.map((t) => dna[t.id]).filter((d): d is SongDna => !!d);
+  const energies = known.map((d) => d.energy);
+  let lo = energies.length ? quantile(energies, 0.2) : 1;
+  let hi = energies.length ? quantile(energies, 0.8) : 5;
+  if (hi - lo < 1) [lo, hi] = [Math.max(1, lo - 0.5), Math.min(5, hi + 0.5)];
+  const moods = topBy(known.map((d) => d.mood), 0.15, 3);
+  const artistCounts = topBy(tracks.map((t) => (t.artists[0]?.name ?? '').toLowerCase()).filter(Boolean), 0.03, 12);
+  return {
+    name,
+    description: `Mehr im Vibe von „${name}“.`,
+    energy: [lo, hi],
+    genres: topGenres(tracks.map((t) => t.id), dna, 3),
+    scenes: topBy(known.flatMap((d) => d.scenes), 0.25, 2),
+    moods,
+    strictMood: moods.length > 0,
+    artists: artistCounts,
+    loopShare: 0.1,
+    discoveryShare: 0.4,
+    length: 20,
+    curve: 'flat',
+  };
+}
+
+/** Neue Songs aus den Likes, die zum Vibe passen und noch nicht in der Playlist sind. */
+export function extendPlaylist(input: EngineInput, current: Track[], intent: Intent, count: number, rng: Rng = defaultRng): PickedTrack[] {
+  const exclude = new Set(current.map((t) => t.id));
+  const names = new Set(current.map((t) => `${t.name}|${t.artists[0]?.name}`.toLowerCase()));
+  const lib = { ...input, library: input.library.filter((t) => !names.has(`${t.name}|${t.artists[0]?.name}`.toLowerCase())) };
+  return buildMix(lib, { ...intent, length: count, discoveryShare: 0 }, rng, exclude).map((p) => ({ ...p, reason: 'Passt zum Vibe' }));
 }

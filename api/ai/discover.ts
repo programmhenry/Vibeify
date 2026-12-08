@@ -16,7 +16,7 @@ export const POST = handler(async (request) => {
     topArtists: strList(raw.topArtists, 25, 100),
     genres: oneOf(raw.genres, GENRES),
     favorites: strList(raw.favorites, 40, 160),
-    vibe: str(raw.vibe, 300) || undefined,
+    vibe: str(raw.vibe, 500) || undefined,
   };
   return json(await discover(taste, mode, int(data.count, 1, 40, 30)));
 });
