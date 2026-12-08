@@ -14,9 +14,12 @@ export async function requireUser(request: Request): Promise<string> {
   const res = await fetch('https://api.spotify.com/v1/me', { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new HttpError(401, 'Spotify-Anmeldung abgelaufen.');
   const me = (await res.json()) as { id: string };
-  // Fail closed in Produktion: ohne Allowlist könnte jedes Spotify-Konto den Gemini-Key verbrauchen.
+  // Fail closed: ohne Allowlist könnte jedes Spotify-Konto den Gemini-Key verbrauchen.
+  // Einzige Ausnahme ist der lokale Dev-Server auf der Loopback-Adresse.
   const allow = (process.env.ALLOWED_SPOTIFY_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  if (!allow.length && process.env.VERCEL) throw new HttpError(503, 'Server nicht konfiguriert: ALLOWED_SPOTIFY_IDS fehlt.');
+  const host = new URL(request.url, 'http://x').hostname;
+  const localDev = !process.env.VERCEL && (host === '127.0.0.1' || host === 'localhost' || host === '[::1]');
+  if (!allow.length && !localDev) throw new HttpError(503, 'Server nicht konfiguriert: ALLOWED_SPOTIFY_IDS fehlt.');
   if (allow.length && !allow.includes(me.id)) throw new HttpError(403, 'Dieses Spotify-Konto ist nicht freigeschaltet.');
   verified.set(token, { id: me.id, until: Date.now() + 30 * 60_000 });
   return me.id;
