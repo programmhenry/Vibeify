@@ -7,6 +7,7 @@ describe('Gemini-Modellkette', () => {
     expect(classifyError(new Error('This model models/x is no longer available to new users.'))).toBe('gone');
     expect(classifyError(new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}'))).toBe('busy');
     expect(classifyError(new Error('Invalid JSON payload'))).toBe('other');
+    expect(classifyError(new Error('{"error":{"code":400,"message":"Tool use not supported with JSON mode","status":"INVALID_ARGUMENT"}}'))).toBe('other');
   });
 
   it('liest die Wartezeit aus der Fehlermeldung', () => {

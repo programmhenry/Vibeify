@@ -332,7 +332,7 @@ function FreshAir({ playlists, meId }: { playlists: { id: string; name: string; 
   const candidates = useMemo(() => {
     const ownAuto = new Set([auto.dailyPlaylistId, ...Object.values(auto.monthly).map((m) => m.id)]);
     return byLastPlayed(playlists.filter((p) => p.ownerId === meId && p.total >= 8 && !ownAuto.has(p.id) && !/vibeify|überraschung/i.test(p.name)), plays).slice(0, 4);
-  }, [playlists, meId, plays, auto]);
+  }, [playlists, meId, plays, auto.dailyPlaylistId, auto.monthly]);
   useEffect(() => {
     if (!candidates.length) return;
     let alive = true;

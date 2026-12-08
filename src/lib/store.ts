@@ -900,7 +900,10 @@ export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?
     const rejectedIds = new Set(rejects.map((r) => r.id));
     // Künstler, die hier schon aussortiert wurden und nicht in der Playlist sind, kommen nicht mehr.
     const inPlaylistArtists = new Set(h.tracks.flatMap((t) => t.artists.map((a) => a.name.toLowerCase())));
-    const rejectedArtists = new Set(rejects.map((r) => r.artist.toLowerCase()).filter((a) => a && !inPlaylistArtists.has(a)));
+    // Erst ab zwei aussortierten Songs eines Künstlers wird er hier ganz gemieden.
+    const artistRejects = new Map<string, number>();
+    for (const r of rejects) if (r.artist) artistRejects.set(r.artist.toLowerCase(), (artistRejects.get(r.artist.toLowerCase()) ?? 0) + 1);
+    const rejectedArtists = new Set([...artistRejects].filter(([a, n]) => n >= 2 && !inPlaylistArtists.has(a)).map(([a]) => a));
     const blocked = (t: Track) =>
       rejectedIds.has(t.id) || opts.exclude?.has(t.id) || t.artists.some((a) => rejectedArtists.has(a.name.toLowerCase()));
 
@@ -928,7 +931,10 @@ export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?
       discoveries('similar', true, vibe, playlistTaste, steps, Math.min(40, Math.max(20, count))).catch(() => [] as []),
       timeout,
     ]);
-    const discPool = asPicks(found.filter((d) => !inPlaylist.has(d.track.id) && !blocked(d.track)));
+    const names = new Set(h.tracks.map((t) => `${t.name}|${t.artists[0]?.name}`.toLowerCase()));
+    const discPool = asPicks(
+      found.filter((d) => !inPlaylist.has(d.track.id) && !names.has(`${d.track.name}|${d.track.artists[0]?.name}`.toLowerCase()) && !blocked(d.track)),
+    );
     const pool = [...libPool, ...discPool].slice(0, 100);
     if (!pool.length) return { intent, add: [], checked: false, candidates: 0 };
 
@@ -964,9 +970,8 @@ export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?
       steps.done();
       return { intent, add, checked: false, candidates: pool.length };
     }
-  } catch (e) {
-    steps.stop();
-    throw e;
+  } finally {
+    steps.stop(); // nach done() wirkungslos, beendet aber den Timer auf jedem Weg
   }
 }
 

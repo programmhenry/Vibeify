@@ -43,6 +43,7 @@ export function retryMs(msg: string): number {
 
 export function classifyError(e: unknown): 'gone' | 'quota' | 'busy' | 'other' {
   const msg = String((e as Error)?.message ?? e);
+  if (/INVALID_ARGUMENT|"code":\s*400\b/.test(msg)) return 'other'; // Anfragefehler, nicht das Modell
   if (/RESOURCE_EXHAUSTED|"code":\s*429|\b429\b|quota/i.test(msg)) return 'quota';
   if (/no longer available|NOT_FOUND|"code":\s*404|unsupported|not supported|invalid model/i.test(msg)) return 'gone';
   if (/UNAVAILABLE|overloaded|INTERNAL|DEADLINE|"code":\s*50[034]/i.test(msg)) return 'busy';
@@ -62,7 +63,10 @@ export async function generateJson<T>(opts: {
   const candidates = MODELS(opts.tier ?? 'quality').filter((m) => (blockedUntil.get(m) ?? 0) <= now);
   let quotaHit = !candidates.length;
   let lastError: unknown;
+  const deadline = Date.now() + 40_000; // Funktionen laufen max. 60 s
+  let badJson = 0;
   for (const model of candidates) {
+    if (Date.now() > deadline) break;
     try {
       const res = await ai().models.generateContent({
         model,
@@ -80,7 +84,10 @@ export async function generateJson<T>(opts: {
       return { data, sources: chunks.map((c) => ({ title: c.web?.title, uri: c.web?.uri })), model };
     } catch (e) {
       lastError = e;
-      if (e instanceof SyntaxError) continue; // unvollständiges JSON: nächstes Modell
+      if (e instanceof SyntaxError) {
+        if (++badJson >= 2) break; // nicht die ganze Kette für kaputte Antworten verbrennen
+        continue;
+      }
       const kind = classifyError(e);
       const msg = String((e as Error)?.message ?? e);
       if (kind === 'gone') blockedUntil.set(model, Date.now() + 24 * 60 * 60_000);
@@ -88,7 +95,10 @@ export async function generateJson<T>(opts: {
         quotaHit = true;
         blockedUntil.set(model, Date.now() + retryMs(msg));
       } else if (kind === 'busy') blockedUntil.set(model, Date.now() + 60_000);
-      else break;
+      else {
+        quotaHit = false; // echter Fehler: den zeigen, nicht „Tageslimit“
+        break;
+      }
     }
   }
   if (quotaHit) {

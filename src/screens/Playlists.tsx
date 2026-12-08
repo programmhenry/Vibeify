@@ -427,7 +427,7 @@ function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () =>
             <p className="px-2 pb-2 pt-1 text-[13px] leading-snug text-muted">
               {plan.checked
                 ? `Die KI hat ${plan.candidates} Kandidaten gegen die Playlist geprüft${plan.vibe ? ` (${plan.vibe})` : ''}. ${plan.add.length < Number(count) ? `Nur ${plan.add.length} passen wirklich – lieber weniger als falsche.` : ''}`
-                : 'Ohne KI-Prüfung (Tageslimit erreicht) – bitte genauer hinschauen.'}{' '}
+                : 'Ohne KI-Prüfung (KI gerade nicht erreichbar) – bitte genauer hinschauen.'}{' '}
               {removed > 0
                 ? `${removed} aussortiert – Vibeify merkt sich das für „${health.playlist.name}“.`
                 : 'Was nicht passt, mit × aussortieren: Vibeify lernt daraus für diese Playlist.'}
