@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --color-canvas: #F5F5F7;
+  --color-ink: #1D1D1F;
+  --color-muted: #6E6E73;
+  --color-muted-2: #515154;
+  --color-faint: #AEAEB2;
+  --color-line: #F0F0F2;
+  --color-accent: #5146FF;
+  --color-accent-ink: #4036D9;
+  --color-accent-soft: #EEEDFF;
+  --color-loop: #FF5A36;
+  --color-loop-ink: #C2381A;
+  --color-loop-soft: #FFEDE8;
+  --color-viral: #C21E57;
+  --color-viral-soft: #FFE8F0;
+  --color-go: #34C759;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+  --shadow-lift: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px rgba(0, 0, 0, 0.08);
+  --shadow-art: 0 10px 28px rgba(0, 0, 0, 0.14);
+}
+
+html {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+.tight {
+  letter-spacing: -0.045em;
+}
+.tight-2 {
+  letter-spacing: -0.035em;
+}
+
+.glass {
+  background: rgba(245, 245, 247, 0.78);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+input[type="range"] {
+  accent-color: var(--color-accent);
+}
+
+@keyframes shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, #ececef 0px, #f6f6f8 120px, #ececef 240px);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+.pb-safe {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 92px);
+}
+@media (min-width: 768px) {
+  .pb-safe {
+    padding-bottom: 80px;
+  }
+}

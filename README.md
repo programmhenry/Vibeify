@@ -1,20 +1,35 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Vibeify
 
-# Run and deploy your AI Studio app
+Persönlicher Spotify-Kurator: baut aus der ganzen Like-Bibliothek Mixe, die überraschen, statt immer dieselben Dauerschleifen-Songs zu spielen. Dazu TikTok-Trends und Neuerscheinungen entdecken, Playlists auffrischen und die Bibliothek aufräumen.
 
-This contains everything you need to run your app locally.
+## Funktionen
 
-View your app in AI Studio: https://ai.studio/apps/drive/19Qk5PXMFRsoxqVkGDN6ynrTtPqbb9twt
+- **Start** – täglicher Überraschungs-Mix, Monats-Playlist („Dezember ’26“), Bibliotheks-Puls, Auffrisch-Hinweise für Gym-/Running-Playlists
+- **Mixe** – Presets (Gym, Running, Vorglühen, Nachtfahrt, Runterkommen, Fokus, TikTok-Banger, Vergessene Banger) oder freier Prompt; Dauerschleifen-Anteil und Energie regelbar
+- **Entdecken** – Song für Song swipen: TikTok, Neu, Ähnlich, Vergessene Likes
+- **Aufräumen** – Duplikate, nicht mehr verfügbare Songs, Zeitkapseln (nichts wird ohne Bestätigung entfernt)
+- **Playlists** – eigene Playlists auffrischen, mit Sicherung und Rückgängig
 
-## Run Locally
+Wie die Auswahl funktioniert, steht in [docs/ENGINE.md](docs/ENGINE.md).
 
-**Prerequisites:**  Node.js
+## Aufbau
 
+| Ordner | Inhalt |
+|---|---|
+| `src/engine` | Vibe-Engine (rein, getestet): Status, Scoring, Mix-Bau, Automatik, Aufräumen |
+| `src/lib` | Spotify-API, PKCE-Login, Store, IndexedDB, Cover-Generator |
+| `src/screens`, `src/components` | Oberfläche (React, Tailwind v4, framer-motion) |
+| `server`, `api` | Vercel Functions für Gemini (Key bleibt auf dem Server, Aufrufe nur mit gültigem Spotify-Token) |
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Lokal starten
+
+1. `npm install`
+2. `.env.local` mit `GEMINI_API_KEY=…` anlegen (optional `GEMINI_MODEL`, `ALLOWED_SPOTIFY_IDS=deine_spotify_id`)
+3. Im Spotify-Developer-Dashboard die Redirect-URI `http://127.0.0.1:3000/` eintragen
+4. `npm run dev` → http://127.0.0.1:3000
+
+Tests: `npm test` · Build: `npm run build`
+
+## Deploy (Vercel)
+
+Umgebungsvariablen: `GEMINI_API_KEY` und `ALLOWED_SPOTIFY_IDS` (Pflicht; Komma-getrennte Spotify-User-IDs, nur diese Konten dürfen die KI-Routen nutzen), optional `GEMINI_MODEL`. Die Redirect-URI der Vercel-Domain (`https://<domain>/`) muss im Spotify-Dashboard stehen.

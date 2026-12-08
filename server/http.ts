@@ -1,0 +1,41 @@
+import { HttpError } from './gemini.js';
+
+const verified = new Map<string, { id: string; until: number }>();
+
+/**
+ * Nur angemeldete Spotify-Nutzer dürfen die KI nutzen (sonst könnte jeder den Gemini-Schlüssel verbrauchen).
+ * Prüft das Spotify-Token einmal bei Spotify und merkt sich das Ergebnis 30 Minuten.
+ */
+export async function requireUser(request: Request): Promise<string> {
+  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+  if (!token) throw new HttpError(401, 'Nicht angemeldet.');
+  const hit = verified.get(token);
+  if (hit && hit.until > Date.now()) return hit.id;
+  const res = await fetch('https://api.spotify.com/v1/me', { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new HttpError(401, 'Spotify-Anmeldung abgelaufen.');
+  const me = (await res.json()) as { id: string };
+  // Fail closed in Produktion: ohne Allowlist könnte jedes Spotify-Konto den Gemini-Key verbrauchen.
+  const allow = (process.env.ALLOWED_SPOTIFY_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!allow.length && process.env.VERCEL) throw new HttpError(503, 'Server nicht konfiguriert: ALLOWED_SPOTIFY_IDS fehlt.');
+  if (allow.length && !allow.includes(me.id)) throw new HttpError(403, 'Dieses Spotify-Konto ist nicht freigeschaltet.');
+  verified.set(token, { id: me.id, until: Date.now() + 30 * 60_000 });
+  return me.id;
+}
+
+export function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+}
+
+/** Einheitliche Fehlerbehandlung für alle API-Routen. */
+export function handler(fn: (request: Request) => Promise<Response>) {
+  return async (request: Request): Promise<Response> => {
+    try {
+      return await fn(request);
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 500;
+      const message = e instanceof Error ? e.message : 'Unbekannter Fehler';
+      if (status >= 500) console.error('[api]', e);
+      return json({ error: message }, status);
+    }
+  };
+}
