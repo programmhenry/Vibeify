@@ -30,6 +30,13 @@ export class HttpError extends Error {
   }
 }
 
+/** Alle Modelle erschöpft; `detail` nennt, welche woran scheiterten (keine Geheimnisse). */
+export class LimitError extends HttpError {
+  constructor(public tried: string[], public skipped: number) {
+    super(429, 'Das KI-Tageslimit ist erreicht. Morgen früh geht es weiter – alles ohne KI funktioniert weiterhin.');
+  }
+}
+
 /** Modell → Zeitpunkt, ab dem es wieder versucht wird (pro Funktions-Instanz). */
 const blockedUntil = new Map<string, number>();
 
@@ -65,6 +72,7 @@ export async function generateJson<T>(opts: {
   let lastError: unknown;
   const deadline = Date.now() + 40_000; // Funktionen laufen max. 60 s
   let badJson = 0;
+  const tried: string[] = [];
   for (const model of candidates) {
     if (Date.now() > deadline) break;
     try {
@@ -93,6 +101,7 @@ export async function generateJson<T>(opts: {
       // Nur Modell, Art und Kurzgrund ins Log – hilft zu sehen, welches Kontingent leer ist.
       const why = /Quota exceeded for metric: [^,]+, limit: \d+/.exec(msg)?.[0] ?? msg.slice(0, 120);
       console.warn(`[gemini] ${model} ${kind}: ${why}`);
+      tried.push(`${model}: ${kind}${/limit: (\d+)/.exec(why) ? ` (Limit ${/limit: (\d+)/.exec(why)![1]})` : ''}`);
       if (kind === 'gone') blockedUntil.set(model, Date.now() + 24 * 60 * 60_000);
       else if (kind === 'quota') {
         quotaHit = true;
@@ -105,7 +114,8 @@ export async function generateJson<T>(opts: {
     }
   }
   if (quotaHit) {
-    throw new HttpError(429, 'Das KI-Tageslimit ist erreicht. Morgen früh geht es weiter – alles ohne KI funktioniert weiterhin.');
+    const skipped = MODELS(opts.tier ?? 'quality').length - candidates.length;
+    throw new LimitError(tried, skipped);
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }

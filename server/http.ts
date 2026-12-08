@@ -1,4 +1,4 @@
-import { HttpError } from './gemini.js';
+import { HttpError, LimitError } from './gemini.js';
 
 const verified = new Map<string, { id: string; until: number }>();
 
@@ -46,7 +46,8 @@ export function handler(fn: (request: Request) => Promise<Response>) {
       const status = e instanceof HttpError ? e.status : 500;
       const message = e instanceof Error ? e.message : 'Unbekannter Fehler';
       if (status >= 500) console.error('[api]', e);
-      return json({ error: message }, status);
+      const detail = e instanceof LimitError ? { tried: e.tried, skipped: e.skipped } : undefined;
+      return json({ error: message, ...(detail ? { detail } : {}) }, status);
     }
   };
 }
