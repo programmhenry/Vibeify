@@ -101,7 +101,9 @@ export async function generateJson<T>(opts: {
       // Nur Modell, Art und Kurzgrund ins Log – hilft zu sehen, welches Kontingent leer ist.
       const why = /Quota exceeded for metric: [^,]+, limit: \d+/.exec(msg)?.[0] ?? msg.slice(0, 120);
       console.warn(`[gemini] ${model} ${kind}: ${why}`);
-      tried.push(`${model}: ${kind}${/limit: (\d+)/.exec(why) ? ` (Limit ${/limit: (\d+)/.exec(why)![1]})` : ''}`);
+      const metric = /generate_content_free_tier_(\w+)[^\n]*?limit: (\d+)/.exec(msg);
+      const wait = /retry in ([\dhms.]+)/i.exec(msg)?.[1];
+      tried.push(`${model}: ${kind}${metric ? ` ${metric[1]}≤${metric[2]}` : ''}${wait ? ` warten ${wait}` : ''}`);
       if (kind === 'gone') blockedUntil.set(model, Date.now() + 24 * 60 * 60_000);
       else if (kind === 'quota') {
         quotaHit = true;
