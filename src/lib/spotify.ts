@@ -119,7 +119,7 @@ export interface Release {
 
 /** Neueste Singles und Alben eines Künstlers (Spotify sortiert nach Typ, deshalb selbst nach Datum sortieren). */
 export async function artistReleases(artistId: string): Promise<Release[]> {
-  const data = await sp(`/artists/${artistId}/albums?include_groups=single,album&limit=20&market=from_token`);
+  const data = await sp(`/artists/${artistId}/albums?include_groups=single,album&limit=20`);
   return ((data.items ?? []) as any[])
     .filter((a) => a?.release_date_precision === 'day')
     .map((a) => ({
@@ -135,7 +135,7 @@ export async function artistReleases(artistId: string): Promise<Release[]> {
 
 /** Erste Songs eines Releases als vollwertige Tracks (Album-Infos ergänzt). */
 export async function releaseTracks(r: Release, limit = 3): Promise<Track[]> {
-  const data = await sp(`/albums/${r.id}/tracks?limit=${limit}&market=from_token`);
+  const data = await sp(`/albums/${r.id}/tracks?limit=${limit}`);
   return ((data.items ?? []) as any[])
     .map((raw) => toTrack({ ...raw, album: { id: r.id, name: r.name, release_date: r.releaseDate, images: [r.imageLarge, r.image].filter(Boolean).map((url) => ({ url })) } }))
     .filter((t): t is Track => !!t);
@@ -155,10 +155,10 @@ const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p
 /** Findet einen Song über Titel + Künstler (Suche liefert seit 2026 max. 10 Treffer). */
 export async function findTrack(title: string, artist: string): Promise<Track | null> {
   const q = `track:${title.replace(/["']/g, '')} artist:${artist.replace(/["']/g, '')}`;
-  let data = await sp(`/search?type=track&limit=5&market=from_token&q=${encodeURIComponent(q)}`);
+  let data = await sp(`/search?type=track&limit=5&q=${encodeURIComponent(q)}`);
   let items: any[] = data.tracks?.items ?? [];
   if (!items.length) {
-    data = await sp(`/search?type=track&limit=5&market=from_token&q=${encodeURIComponent(`${title} ${artist}`)}`);
+    data = await sp(`/search?type=track&limit=5&q=${encodeURIComponent(`${title} ${artist}`)}`);
     items = data.tracks?.items ?? [];
   }
   const nt = norm(title);
