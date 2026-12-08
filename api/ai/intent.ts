@@ -23,7 +23,7 @@ export const POST = handler(async (request) => {
         moods: oneOf(c.moods, MOODS),
         loopShare: Math.min(1, Math.max(0, Number(c.loopShare) || 0)),
         discoveryShare: Math.min(1, Math.max(0, Number(c.discoveryShare) || 0)),
-        length: int(c.length, 5, 100, 30),
+        length: int(c.length, 5, 150, 50),
         curve: (['peak', 'rise', 'fall', 'flat'] as const).find((x) => x === c.curve) ?? 'flat',
       }
     : undefined;

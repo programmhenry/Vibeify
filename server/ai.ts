@@ -43,6 +43,7 @@ export async function classifyDna(tracks: DnaRequestTrack[]): Promise<Record<str
     prompt: `Songs (Index|Titel|Künstler|Jahr):\n${list}`,
     schema: dnaSchema,
     temperature: 0.2,
+    tier: 'bulk',
   });
   const out: Record<string, SongDna> = {};
   for (const it of data.items ?? []) {
@@ -75,7 +76,7 @@ const intentSchema = {
     onlyViral: { type: 'boolean' },
     bangerBias: { type: 'boolean' },
     discoveryShare: { type: 'number', minimum: 0, maximum: 0.6, description: 'Anteil neuer Songs außerhalb der Likes; 0 wenn nicht verlangt' },
-    length: { type: 'integer', minimum: 10, maximum: 80 },
+    length: { type: 'integer', minimum: 10, maximum: 150, description: 'Anzahl Songs; ohne Angabe 50' },
   },
   required: ['name', 'description', 'energyMin', 'energyMax', 'genres', 'scenes', 'moods', 'curve', 'onlyViral', 'bangerBias', 'discoveryShare', 'length'],
 };
@@ -108,7 +109,7 @@ export async function parseIntent(prompt: string, current?: Intent): Promise<Int
     onlyViral: data.onlyViral,
     bangerBias: data.bangerBias,
     discoveryShare: Math.min(0.6, Math.max(0, data.discoveryShare)),
-    length: Math.min(80, Math.max(10, data.length || 30)),
+    length: Math.min(150, Math.max(10, data.length || 50)),
     loopShare: current?.loopShare ?? 0.15,
   };
 }
@@ -176,4 +177,58 @@ export async function discover(taste: Taste, mode: DiscoverMode, count = 30, now
     temperature: 0.9,
   });
   return { items: (data.items ?? []).slice(0, count), sources: sources.slice(0, 8) };
+}
+
+// ---------- Vibe-Check: passt ein Kandidat wirklich in diese Playlist? ----------
+
+export interface VibeCandidate {
+  title: string;
+  artist: string;
+}
+
+const vibeSchema = {
+  type: 'object',
+  properties: {
+    vibe: { type: 'string', description: 'Der Vibe der Playlist in max. 12 Wörtern, Deutsch' },
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          i: { type: 'integer', description: 'Index des Kandidaten' },
+          s: { type: 'integer', minimum: 0, maximum: 10, description: 'Passung 0–10' },
+        },
+        required: ['i', 's'],
+      },
+    },
+  },
+  required: ['vibe', 'items'],
+};
+
+/** Bewertet Kandidaten streng gegen den Vibe der Playlist (inkl. bereits aussortierter Beispiele). */
+export async function vibeCheck(input: { name: string; sample: string[]; rejected: string[]; candidates: VibeCandidate[] }) {
+  const list = input.candidates.map((c, i) => `${i}|${c.title}|${c.artist}`).join('\n');
+  const { data } = await generateJson<{ vibe: string; items: { i: number; s: number }[] }>({
+    system:
+      'Du bist ein extrem genauer Playlist-Kurator mit enzyklopädischem Musikwissen (international und Deutschrap). ' +
+      'Erfasse zuerst den Vibe der Playlist: Stimmung, Gefühl, Klangfarbe, Tempo, Textthemen, wofür man sie hört. ' +
+      'Bewerte dann jeden Kandidaten, ob er sich nahtlos einfügt. Gleiches Genre oder gleicher Künstler reicht NICHT: ' +
+      'eine sentimentale, melancholische Playlist verträgt keine Battle-Rap-, Angeber-, Party-, Hype- oder Gute-Laune-Songs, ' +
+      'eine Gym-Playlist keine Balladen. 9–10 = könnte vom selben Kurator stammen, 7–8 = passt gut, 4–6 = nur Genre ähnlich, 0–3 = bricht den Vibe. ' +
+      'Sei streng: lieber zu niedrig als zu hoch. Bewerte JEDEN Index.',
+    prompt:
+      `Playlist: „${input.name}“\n` +
+      `Songs aus der Playlist (Titel – Künstler):\n${input.sample.join('\n')}\n\n` +
+      (input.rejected.length
+        ? `Diese Songs hat der Hörer für genau diese Playlist schon aussortiert – Songs in dieser Art ebenfalls niedrig bewerten:\n${input.rejected.join('\n')}\n\n`
+        : '') +
+      `Kandidaten (Index|Titel|Künstler):\n${list}`,
+    schema: vibeSchema,
+    temperature: 0.2,
+  });
+  const scores: Record<number, number> = {};
+  for (const it of data.items ?? []) {
+    if (Number.isInteger(it.i) && it.i >= 0 && it.i < input.candidates.length) scores[it.i] = Math.min(10, Math.max(0, Math.round(it.s)));
+  }
+  return { vibe: String(data.vibe ?? '').slice(0, 140), scores };
 }

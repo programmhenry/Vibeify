@@ -2,6 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Flame, Loader2 } from 'lucide-react';
 import type { Palette } from '../lib/store';
 import type { Status } from '../engine/types';
+import { etaText, type ProgressInfo } from '../lib/progress';
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(' ');
@@ -140,6 +141,19 @@ export function Progress({ value, className, color = 'var(--color-accent)' }: { 
   return (
     <div className={cx('h-1.5 overflow-hidden rounded-full bg-line', className)}>
       <div className="h-full rounded-full transition-[width] duration-500" style={{ width: `${Math.round(Math.min(1, Math.max(0, value)) * 100)}%`, background: color }} />
+    </div>
+  );
+}
+
+/** Ladebalken mit Schritt und Restzeit. */
+export function LoadingProgress({ p, fallback = 'Startet …', className }: { p: ProgressInfo | null; fallback?: string; className?: string }) {
+  return (
+    <div className={cx('flex flex-col gap-2', className)} role="status" aria-live="polite">
+      <div className="flex items-baseline justify-between gap-3 text-[13px]">
+        <span className="font-semibold text-accent">{p?.label ?? fallback}</span>
+        <span className="shrink-0 tabular-nums text-muted">{etaText(p)}</span>
+      </div>
+      <Progress value={p ? Math.max(0.03, p.pct) : 0.03} />
     </div>
   );
 }

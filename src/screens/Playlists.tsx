@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, Shuffle } from 'lucide-react';
 import { TrackRow } from '../components/TrackRow';
-import { Art, Button, Card, Cover, Progress, SectionTitle, Segmented, fmt } from '../components/ui';
+import { Art, Button, Card, Cover, LoadingProgress, Progress, SectionTitle, Segmented, fmt } from '../components/ui';
+import type { ProgressInfo } from '../lib/progress';
 import type { RefreshPlan } from '../engine/auto';
 import { presetForPlaylistName } from '../engine/presets';
 import { href } from '../lib/router';
@@ -9,12 +10,15 @@ import type { PlaylistInfo } from '../lib/spotify';
 import {
   applyExtend,
   applyRefresh,
+  byLastPlayed,
+  lastPlayedText,
   getState,
   loadPlaylists,
   paletteFor,
   planExtend,
   planRefresh,
   playlistHealth,
+  rejectExtend,
   toast,
   undoExtend,
   undoRefresh,
@@ -138,14 +142,9 @@ function CatalogSkeleton() {
 export function Playlists() {
   const { playlists, loading } = usePlaylistCatalog();
   const meId = useStore((s) => s.me?.id);
-  const own = useMemo(
-    () => playlists
-      .filter((playlist) => playlist.ownerId === meId)
-      .map((playlist) => ({ playlist, hasPreset: Boolean(presetForPlaylistName(playlist.name)) }))
-      .sort((a, b) => Number(b.hasPreset) - Number(a.hasPreset))
-      .map(({ playlist }) => playlist),
-    [playlists, meId],
-  );
+  const plays = useStore((s) => s.playlistPlays);
+  // Zuletzt gehörte Playlists zuerst.
+  const own = useMemo(() => byLastPlayed(playlists.filter((playlist) => playlist.ownerId === meId), plays), [playlists, meId, plays]);
   const followed = playlists.filter((playlist) => playlist.ownerId !== meId);
   const shares = useLoopShares(own);
 
@@ -153,7 +152,7 @@ export function Playlists() {
     <div className={PAGE}>
       <header>
         <h1 className="tight text-[40px] font-extrabold leading-none md:text-[64px]">Playlists.</h1>
-        <p className="mt-3 text-[17px] font-medium text-muted md:text-[19px]">Erweitern im selben Vibe oder totgehörte Songs austauschen.</p>
+        <p className="mt-3 text-[17px] font-medium text-muted md:text-[19px]">Zuletzt gehörte zuerst. Erweitern im selben Vibe oder totgehörte Songs austauschen.</p>
       </header>
 
       <section className="mt-8" aria-label="Deine Playlists">
@@ -165,7 +164,9 @@ export function Playlists() {
                   {playlistCover(playlist)}
                   <div className="min-w-0">
                     <p className="break-words text-[15px] font-semibold leading-tight md:text-lg">{playlist.name}</p>
-                    <p className="mt-0.5 text-[13px] text-muted">{fmt(playlist.total)} Songs</p>
+                    <p className="mt-0.5 text-[13px] text-muted">
+                      {fmt(playlist.total)} Songs{plays[playlist.id] ? ` · ${lastPlayedText(plays[playlist.id])}` : ''}
+                    </p>
                     {index < LIST_CHECK_LIMIT && <LoopShare share={shares[playlist.id]} />}
                   </div>
                   <a
@@ -313,19 +314,31 @@ const MOOD_DE: Record<string, string> = {
 function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () => void }) {
   const id = health.playlist.id;
   const ext = useStore((s) => s.auto.extensions?.[id]);
-  const [count, setCount] = useState<'10' | '20' | '30'>('20');
+  const [count, setCount] = useState<'10' | '20' | '30' | '50'>('20');
   const [plan, setPlan] = useState<ExtendPlan | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'apply' | 'undo' | null>(null);
   const [round, setRound] = useState(0);
+  const [progress, setProgress] = useState<ProgressInfo | null>(null);
+  const [removed, setRemoved] = useState(0);
+  const shown = useRef(new Set<string>());
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
-    planExtend(health, Number(count)).then(
-      (p) => active && (setPlan(p), setLoading(false)),
+    setProgress(null);
+    // „Andere Vorschläge“: bereits Gezeigtes nicht nochmal.
+    const exclude = round > 0 ? new Set(shown.current) : undefined;
+    planExtend(health, Number(count), { exclude, onProgress: (p) => active && setProgress(p) }).then(
+      (p) => {
+        if (!active) return;
+        for (const pick of p.add) shown.current.add(pick.track.id);
+        setPlan(p);
+        setRemoved(0);
+        setLoading(false);
+      },
       (e: unknown) => active && (setError(e instanceof Error ? e.message : 'Keine Vorschläge gefunden.'), setLoading(false)),
     );
     return () => {
@@ -372,13 +385,14 @@ function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () =>
           Andere Vorschläge
         </Button>
         <Segmented
-          className="w-[168px]"
+          className="w-[224px]"
           value={count}
           onChange={setCount}
           options={[
             { value: '10', label: '+10' },
             { value: '20', label: '+20' },
             { value: '30', label: '+30' },
+            { value: '50', label: '+50' },
           ]}
         />
         {ext && (
@@ -398,8 +412,8 @@ function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () =>
 
       <div className="mt-5">
         {loading ? (
-          <div role="status">
-            <p className="mb-3 text-sm font-semibold text-accent">Vibeify hört sich die Playlist an und sucht passende Songs …</p>
+          <div>
+            <LoadingProgress p={progress} fallback="Playlist anhören …" className="mb-4 max-w-[520px]" />
             <CatalogSkeleton />
           </div>
         ) : error ? (
@@ -410,12 +424,28 @@ function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () =>
               <SectionTitle>Neu dazu</SectionTitle>
               <span className="text-[13px] text-muted">{fromLikes} aus deinen Likes · {plan.add.length - fromLikes} neu entdeckt</span>
             </div>
-            {plan.add.map((pick, index) => (
+            <p className="px-2 pb-2 pt-1 text-[13px] leading-snug text-muted">
+              {plan.checked
+                ? `Die KI hat ${plan.candidates} Kandidaten gegen die Playlist geprüft${plan.vibe ? ` (${plan.vibe})` : ''}. ${plan.add.length < Number(count) ? `Nur ${plan.add.length} passen wirklich – lieber weniger als falsche.` : ''}`
+                : 'Ohne KI-Prüfung (Tageslimit erreicht) – bitte genauer hinschauen.'}{' '}
+              {removed > 0
+                ? `${removed} aussortiert – Vibeify merkt sich das für „${health.playlist.name}“.`
+                : 'Was nicht passt, mit × aussortieren: Vibeify lernt daraus für diese Playlist.'}
+            </p>
+            {plan.add.map((pick) => (
               <TrackRow
                 key={pick.track.id}
                 pick={pick}
                 compact
-                onRemove={busy ? undefined : () => setPlan((p) => p && { ...p, add: p.add.filter((_, i) => i !== index) })}
+                onRemove={
+                  busy
+                    ? undefined
+                    : () => {
+                        setPlan((p) => p && { ...p, add: p.add.filter((x) => x.track.id !== pick.track.id) });
+                        setRemoved((n) => n + 1);
+                        void rejectExtend(id, pick.track);
+                      }
+                }
               />
             ))}
           </Card>

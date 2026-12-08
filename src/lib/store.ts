@@ -5,10 +5,14 @@ import * as db from './db';
 import * as spotify from './spotify';
 import * as ai from './ai';
 import { makeCover } from './cover';
+import { noSteps, tracker, type OnProgress, type StageDef, type Steps } from './progress';
 import { buildMix, mergeDiscoveries } from '../engine/mix';
 import { dailySurprise, extendPlaylist, monthName, monthlyMix, refreshPlaylist, topGenres, vibeFromTracks, type RefreshPlan } from '../engine/auto';
 import { pulse } from '../engine/status';
-import { PRESETS, presetForPlaylistName } from '../engine/presets';
+import { DAILY_LENGTH, MONTHLY_LENGTH, PRESETS, presetForPlaylistName } from '../engine/presets';
+
+/** Feste Farben der automatischen Playlists – App und Spotify-Cover zeigen dasselbe. */
+export const DAILY_PALETTE = { bg: '#3D5AFE', dot: '#7C8CFF', ink: '#FFFFFF' };
 import type { EngineInput, Feedback, Intent, ListeningSignals, PickedTrack, SongDna, SuggestionHistory, Track } from '../engine/types';
 
 export type DiscoverMode = 'tiktok' | 'new' | 'similar' | 'mixed';
@@ -45,6 +49,10 @@ interface AutoState {
   monthly: Record<string, { id: string; url?: string }>;
   backups: Record<string, { uris: string[]; at: number; name: string }>;
   extensions?: Record<string, { before: string[]; added: number; at: number }>;
+  /** Pro Playlist aussortierte Erweiterungs-Vorschläge: daraus lernt der nächste Vorschlag. */
+  extendRejects?: Record<string, { id: string; label: string; artist: string }[]>;
+  /** Fortschritt im geführten Einstieg auf der Startseite. */
+  guide?: { swiped?: number; extended?: boolean; cleaned?: boolean; dismissed?: boolean };
 }
 
 export interface State {
@@ -57,11 +65,13 @@ export interface State {
   signals: ListeningSignals;
   topShortTracks: Track[];
   topArtistNames: string[];
+  /** Playlist-ID → wann zuletzt aus ihr gehört (sammelt sich aus „Zuletzt gehört“ über die Zeit) */
+  playlistPlays: Record<string, string>;
   feedback: Feedback;
   history: SuggestionHistory;
   dailySeen: string[];
   discoveries: Partial<Record<DiscoverMode, { at: number; items: DiscoveryItem[] }>>;
-  dna_progress: { done: number; total: number; running: boolean; error?: string };
+  dna_progress: { done: number; total: number; running: boolean; error?: string; startedAt?: number; startDone?: number; paused?: boolean };
   syncing: boolean;
   auto: AutoState;
   saved: SavedMix[];
@@ -80,6 +90,7 @@ let state: State = {
   signals: emptySignals,
   topShortTracks: [],
   topArtistNames: [],
+  playlistPlays: {},
   feedback: { bangers: {}, nope: {} },
   history: {},
   dailySeen: [],
@@ -135,7 +146,7 @@ export async function init() {
   }
   if (!auth.loadTokens()) return setState({ phase: 'login' });
 
-  const [library, dna, feedback, history, dailySeen, discoveries, autoState, saved, signals, topShortTracks, topArtistNames] = await Promise.all([
+  const [library, dna, feedback, history, dailySeen, discoveries, autoState, saved, signals, topShortTracks, topArtistNames, playlistPlays] = await Promise.all([
     db.get<Track[]>('library'),
     db.get<Record<string, SongDna>>('dna'),
     db.get<Feedback>('feedback'),
@@ -147,6 +158,7 @@ export async function init() {
     db.get<ListeningSignals>('signals'),
     db.get<Track[]>('topShortTracks'),
     db.get<string[]>('topArtistNames'),
+    db.get<Record<string, string>>('playlistPlays'),
   ]);
   setState({
     library: library ?? [],
@@ -160,6 +172,7 @@ export async function init() {
     signals: signals ?? emptySignals,
     topShortTracks: topShortTracks ?? [],
     topArtistNames: topArtistNames ?? [],
+    playlistPlays: playlistPlays ?? {},
   });
 
   try {
@@ -285,8 +298,19 @@ async function syncSignals() {
     topLong: long.map((t) => t.id),
     recent: merged,
   };
-  setState({ signals, topShortTracks: short, topArtistNames: artists.map((a) => a.name) });
-  await Promise.all([persist('signals', signals), persist('topShortTracks', short), persist('topArtistNames', artists.map((a) => a.name))]);
+  // Aus welchen Playlists zuletzt gehört wurde (Spotify nennt den Kontext jeder Wiedergabe).
+  const playlistPlays = { ...state.playlistPlays };
+  for (const r of recent) {
+    const m = /^spotify:playlist:([A-Za-z0-9]+)$/.exec(r.context ?? '');
+    if (m && (playlistPlays[m[1]] ?? '') < r.playedAt) playlistPlays[m[1]] = r.playedAt;
+  }
+  setState({ signals, topShortTracks: short, topArtistNames: artists.map((a) => a.name), playlistPlays });
+  await Promise.all([
+    persist('signals', signals),
+    persist('topShortTracks', short),
+    persist('topArtistNames', artists.map((a) => a.name)),
+    persist('playlistPlays', playlistPlays),
+  ]);
 }
 
 /** Song-DNA für alle Songs ohne DNA (auch Top-Songs, die nicht geliked sind), in Paketen. */
@@ -297,13 +321,15 @@ async function enrichDna() {
   const missing = [...all.values()].filter((t) => !s.dna[t.id]);
   if (!missing.length) return;
   const total = Object.keys(s.dna).length + missing.length;
-  setState({ dna_progress: { done: total - missing.length, total, running: true } });
+  setState({ dna_progress: { done: total - missing.length, total, running: true, startedAt: Date.now(), startDone: total - missing.length } });
+  // 150 pro Anfrage (Server-Maximum): weniger Anfragen schonen das KI-Tageslimit.
   const batches: Track[][] = [];
-  for (let i = 0; i < missing.length; i += 120) batches.push(missing.slice(i, i + 120));
+  for (let i = 0; i < missing.length; i += 150) batches.push(missing.slice(i, i + 150));
   let cursor = 0;
   let failures = 0;
+  let limited = false;
   const worker = async () => {
-    while (cursor < batches.length) {
+    while (cursor < batches.length && !limited) {
       const batch = batches[cursor++];
       try {
         const dna = await ai.classify(batch);
@@ -311,15 +337,43 @@ async function enrichDna() {
         setState((st) => ({ dna: merged, dna_progress: { ...st.dna_progress, done: Object.keys(merged).length } }));
         await persist('dna', merged);
       } catch (e) {
+        if (ai.isAiLimit(e)) {
+          limited = true; // beim nächsten Öffnen geht es mit dem Rest weiter
+          setState((st) => ({ dna_progress: { ...st.dna_progress, paused: true, error: (e as Error).message } }));
+          return;
+        }
         failures++;
         setState((st) => ({ dna_progress: { ...st.dna_progress, error: (e as Error).message } }));
         if (failures > 3) return;
       }
     }
   };
-  await Promise.all([worker(), worker(), worker()]);
+  await Promise.all([worker(), worker()]);
   setState((st) => ({ dna_progress: { ...st.dna_progress, running: false } }));
 }
+
+/** Sortiert Playlists nach „zuletzt gehört“; ohne bekannte Wiedergabe bleibt Spotifys Reihenfolge. */
+export function byLastPlayed<T extends { id: string }>(list: T[], plays = getState().playlistPlays): T[] {
+  return list
+    .map((p, i) => ({ p, i, at: plays[p.id] ?? '' }))
+    .sort((a, b) => (b.at > a.at ? 1 : b.at < a.at ? -1 : a.i - b.i))
+    .map((x) => x.p);
+}
+
+export function lastPlayedText(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const days = Math.floor((startOfDay(Date.now()) - startOfDay(Date.parse(iso))) / 86_400_000);
+  if (days <= 0) return 'Heute gehört';
+  if (days === 1) return 'Gestern gehört';
+  if (days < 7) return `Vor ${days} Tagen gehört`;
+  if (days < 14) return 'Letzte Woche gehört';
+  return `Vor ${Math.round(days / 7)} Wochen gehört`;
+}
+const startOfDay = (t: number) => {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
 
 export async function loadPlaylists(): Promise<boolean> {
   try {
@@ -388,19 +442,44 @@ export function taste(vibe?: string): ai.Taste {
 
 const discoveryRuns: Partial<Record<DiscoverMode, Promise<DiscoveryItem[]>>> = {};
 
+/** Fortschritts-Schritte für eine Entdeckung (KI-Suche, dann Spotify-Abgleich). */
+export const DISCOVER_STAGES: StageDef[] = [
+  { id: 'ai', label: 'KI durchsucht Trends und Neuerscheinungen …', ms: 25_000 },
+  { id: 'resolve', label: 'Songs bei Spotify finden …', ms: 8_000 },
+];
+
 /** Neue Songs von Gemini (mit Google-Suche), über die Spotify-Suche aufgelöst. 3 Tage gecacht. */
-export function discoveries(mode: DiscoverMode, force = false, vibe?: string, tasteOverride?: ai.Taste): Promise<DiscoveryItem[]> {
+export function discoveries(
+  mode: DiscoverMode,
+  force = false,
+  vibe?: string,
+  tasteOverride?: ai.Taste,
+  steps: Steps = noSteps,
+  count = 30,
+): Promise<DiscoveryItem[]> {
   const cached = getState().discoveries[mode];
   if (!force && !vibe && cached && Date.now() - cached.at < 3 * 86_400_000 && cached.items.length) return Promise.resolve(cached.items);
   const key = vibe ? undefined : mode;
   if (key && discoveryRuns[key]) return discoveryRuns[key]!;
   const run = (async () => {
-    const { items } = await ai.discoverSongs(tasteOverride ?? taste(vibe), mode, 30);
+    steps.step('ai');
+    let items: ai.Suggestion[];
+    try {
+      ({ items } = await ai.discoverSongs(tasteOverride ?? taste(vibe), mode, count));
+    } catch (e) {
+      // KI-Limit: lieber ältere Vorschläge zeigen als gar nichts.
+      const nope = getState().feedback.nope;
+      const stale = cached?.items.filter((d) => !nope[d.track.id]) ?? [];
+      if (ai.isAiLimit(e) && !vibe && stale.length) return stale;
+      throw e;
+    }
+    steps.step('resolve');
     const liked = new Set(getState().library.map((t) => t.id));
     const nope = getState().feedback.nope;
     const out: DiscoveryItem[] = [];
     const seen = new Set<string>();
     let cursor = 0;
+    let resolved = 0;
     const worker = async () => {
       while (cursor < items.length) {
         const s = items[cursor++];
@@ -413,9 +492,10 @@ export function discoveries(mode: DiscoverMode, force = false, vibe?: string, ta
         } catch {
           /* einzelne Treffer dürfen fehlen */
         }
+        steps.count(++resolved, items.length, `Songs bei Spotify finden … ${resolved} von ${items.length}`);
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker(), worker()]);
     if (key) {
       const discoveriesState = { ...getState().discoveries, [key]: { at: Date.now(), items: out } };
       setState({ discoveries: discoveriesState });
@@ -435,25 +515,39 @@ function asPicks(items: DiscoveryItem[]): PickedTrack[] {
 
 // ---------- Mixe ----------
 
+/** Schritte beim Mischen (für Fortschritt und Restzeit). */
+export const MIX_STAGES: StageDef[] = [
+  { id: 'intent', label: 'KI versteht deinen Wunsch …', ms: 6_000 },
+  { id: 'mix', label: 'Mische aus deinen Likes …', ms: 600 },
+  ...DISCOVER_STAGES,
+];
+
 export async function generateMix(opts: {
   presetId?: string;
   intent?: Intent;
   exclude?: Set<string>;
   ignoreHistory?: boolean;
   targetPlaylist?: MixResult['targetPlaylist'];
+  /** überschreibt die Länge der Vorlage */
+  length?: number;
+  steps?: Steps;
 }): Promise<MixResult> {
+  const steps = opts.steps ?? noSteps;
   const preset = opts.presetId ? PRESETS.find((p) => p.id === opts.presetId) : undefined;
-  const intent = opts.intent ?? preset?.intent;
-  if (!intent) throw new Error('Unbekannter Mix');
+  const base = opts.intent ?? preset?.intent;
+  if (!base) throw new Error('Unbekannter Mix');
+  const intent = opts.length ? { ...base, length: opts.length } : base;
+  steps.step('mix');
   const input = opts.ignoreHistory ? { ...engineInput(), history: {} } : engineInput();
   const library = buildMix(input, intent, undefined, opts.exclude);
   let picks = library;
   if (intent.discoveryShare > 0) {
     const mode: DiscoverMode = intent.onlyViral ? 'tiktok' : 'mixed';
     const custom = preset ? undefined : `${intent.name}: ${intent.description}`;
-    // Gemini-Suche kann dauern: nach 25 s ohne Entdeckungen weiter, die Suche füllt dann im Hintergrund den Cache.
-    const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 25_000));
-    const found = await Promise.race([discoveries(mode, false, custom).catch(() => [] as []), timeout]);
+    // Gemini-Suche kann dauern: nach 40 s ohne Entdeckungen weiter, die Suche füllt dann im Hintergrund den Cache.
+    const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 40_000));
+    const want = Math.min(40, Math.max(20, Math.ceil(intent.length * intent.discoveryShare * 1.5)));
+    const found = await Promise.race([discoveries(mode, false, custom, undefined, steps, want).catch(() => [] as []), timeout]);
     const need = intent.length - library.length;
     const disc = asPicks(found.filter((d) => !opts.exclude?.has(d.track.id))).sort(() => Math.random() - 0.5).slice(0, need);
     picks = mergeDiscoveries(library, disc, intent.length);
@@ -617,6 +711,7 @@ export async function runAutomations() {
   try {
     await ensureDaily();
     await ensureMonthly();
+    await repairCovers();
   } catch (e) {
     console.warn('Automatik', e);
   } finally {
@@ -624,16 +719,49 @@ export async function runAutomations() {
   }
 }
 
+/** Von Nutzern hochgeladene Playlist-Bilder liegen unter diesem Präfix; alles andere ist Spotifys Mosaik. */
+const isCustomImage = (url?: string) => !!url && /ab67706c/.test(url);
+const coverRepaired = new Set<string>();
+
+/**
+ * Nachts angelegte Playlists (Server, ohne Zeichenfläche) bekommen hier ihr Vibeify-Cover nach,
+ * damit App und Spotify dasselbe zeigen.
+ */
+async function repairCovers() {
+  await loadPlaylists();
+  const s = getState();
+  const targets: { id?: string; title: string; palette: Palette }[] = [
+    { id: s.auto.dailyPlaylistId, title: 'Tägliche Überraschung', palette: DAILY_PALETTE },
+    ...Object.keys(s.auto.monthly).map((key) => {
+      const name = s.playlists.find((p) => p.id === s.auto.monthly[key].id)?.name ?? '';
+      return { id: s.auto.monthly[key].id, title: name, palette: paletteFor(name) };
+    }),
+  ];
+  let changed = false;
+  for (const t of targets) {
+    const pl = t.id ? s.playlists.find((p) => p.id === t.id) : undefined;
+    if (!pl || !t.title || coverRepaired.has(pl.id) || isCustomImage(pl.image) || pl.total === 0) continue;
+    coverRepaired.add(pl.id);
+    try {
+      await spotify.uploadCover(pl.id, await makeCover(t.title, t.palette));
+      changed = true;
+    } catch {
+      /* Cover ist Bonus */
+    }
+  }
+  if (changed) setTimeout(() => void loadPlaylists(), 4000); // Spotify braucht kurz, bis das Bild ausgeliefert wird
+}
+
 export async function ensureDaily(force = false) {
   const s = getState();
   if (!force && s.auto.dailyDate === today() && s.auto.dailyPlaylistId) return;
-  const { tracks, seen } = dailySurprise(engineInput(), new Set(s.dailySeen), 30);
+  const { tracks, seen } = dailySurprise(engineInput(), new Set(s.dailySeen), DAILY_LENGTH);
   let id = s.auto.dailyPlaylistId;
-  const palette = { bg: '#3D5AFE', dot: '#7C8CFF', ink: '#FFFFFF' };
+  const palette = DAILY_PALETTE;
   const exists = id && getState().playlists.some((p) => p.id === id);
   if (!id || !exists) id = findOwnVibeifyPlaylist('Tägliche Überraschung');
   if (!id) {
-    const created = await spotify.createPlaylist('Tägliche Überraschung', '30 fast vergessene Lieblingssongs, jeden Tag neu. · Vibeify');
+    const created = await spotify.createPlaylist('Tägliche Überraschung', `${DAILY_LENGTH} fast vergessene Lieblingssongs, jeden Tag neu. · Vibeify`);
     id = created.id;
     const auto = { ...getState().auto, dailyPlaylistId: id };
     setState({ auto });
@@ -641,7 +769,7 @@ export async function ensureDaily(force = false) {
     await spotify.uploadCover(id, await makeCover('Tägliche Überraschung', palette)).catch(() => {});
   }
   await spotify.replaceItems(id!, tracks.map((t) => t.uri));
-  await spotify.updateDetails(id!, { description: `30 fast vergessene Lieblingssongs, neu am ${new Date().toLocaleDateString('de-DE')}. · Vibeify` }).catch(() => {});
+  await spotify.updateDetails(id!, { description: `${DAILY_LENGTH} fast vergessene Lieblingssongs, neu am ${new Date().toLocaleDateString('de-DE')}. · Vibeify` }).catch(() => {});
   const auto = { ...getState().auto, dailyPlaylistId: id, dailyDate: today() };
   const dailySeen = [...seen];
   setState({ auto, dailySeen });
@@ -654,8 +782,8 @@ export async function ensureMonthly(force = false) {
   const key = monthKey();
   if (!force && s.auto.monthly[key]) return;
   if (!s.topShortTracks.length) return;
-  const found = await discoveries('mixed').catch(() => []);
-  const { intent, tracks } = monthlyMix(engineInput(), s.topShortTracks, asPicks(found), 40);
+  const found = await discoveries('mixed', false, undefined, undefined, noSteps, 40).catch(() => []);
+  const { intent, tracks } = monthlyMix(engineInput(), s.topShortTracks, asPicks(found), MONTHLY_LENGTH);
   const palette = paletteFor(intent.name);
   const mix: MixResult = { key: 'monthly', intent, picks: tracks, palette, cover: intent.name };
   // Bestehende Monats-Playlist (auch von einem anderen Gerät) ersetzen statt eine zweite anzulegen.
@@ -740,33 +868,125 @@ async function ensureDna(tracks: Track[]) {
 export interface ExtendPlan {
   intent: Intent;
   add: PickedTrack[];
+  /** Vibe in Worten (von der KI), falls geprüft */
+  vibe?: string;
+  /** true = jeder Vorschlag wurde von der KI gegen die Playlist geprüft */
+  checked: boolean;
+  /** wie viele Kandidaten geprüft wurden */
+  candidates: number;
 }
 
-/** Schlägt `count` neue Songs im Vibe der Playlist vor: ~60 % aus den Likes, ~40 % neu entdeckt. */
-export async function planExtend(h: PlaylistHealth, count = 20): Promise<ExtendPlan> {
-  await ensureDna(h.tracks);
-  const intent = vibeFromTracks(h.playlist.name, h.tracks, getState().dna);
+export const EXTEND_STAGES: StageDef[] = [
+  { id: 'dna', label: 'Playlist anhören …', ms: 3_000 },
+  ...DISCOVER_STAGES,
+  { id: 'check', label: 'KI prüft jeden Vorschlag gegen den Vibe …', ms: 14_000 },
+];
 
-  const inPlaylist = new Set(h.tracks.map((t) => t.id));
-  const artistCounts = new Map<string, number>();
-  for (const t of h.tracks) if (t.artists[0]) artistCounts.set(t.artists[0].name, (artistCounts.get(t.artists[0].name) ?? 0) + 1);
-  const topArtists = [...artistCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([n]) => n);
-  const [lo, hi] = intent.energy;
-  const vibe = `Erweitere „${h.playlist.name}“ im exakt gleichen Vibe: Stimmung ${intent.moods.join('/') || 'gemischt'}, Energie ${Math.round(lo)}–${Math.round(hi)} von 5, Genres ${intent.genres.join(', ') || 'gemischt'}. Keine Songs, die schon drin sind.`;
-  const playlistTaste: ai.Taste = {
-    topArtists,
-    genres: intent.genres,
-    favorites: [...h.tracks].sort(() => Math.random() - 0.5).slice(0, 30).map((t) => `${t.name} – ${t.artists[0]?.name ?? ''}`),
-    vibe,
-  };
-  const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 30_000));
-  const found = await Promise.race([discoveries('similar', true, vibe, playlistTaste).catch(() => [] as []), timeout]);
-  const disc = asPicks(found.filter((d) => !inPlaylist.has(d.track.id)))
-    .sort(() => Math.random() - 0.5)
-    .slice(0, Math.round(count * intent.discoveryShare));
-  // Findet die Suche wenig, füllen passende Likes den Rest auf.
-  const lib = extendPlaylist(engineInput(), h.tracks, intent, count - disc.length);
-  return { intent, add: mergeDiscoveries(lib, disc, count) };
+const label = (t: Track) => `${t.name} – ${t.artists.map((a) => a.name).slice(0, 2).join(', ')}`;
+const MIN_SCORE = 7;
+
+/**
+ * Schlägt `count` neue Songs im Vibe der Playlist vor. Kandidaten kommen aus den Likes und der KI-Suche,
+ * danach prüft die KI jeden einzelnen streng gegen die Playlist (inkl. früher aussortierter Songs).
+ * Lieber weniger Vorschläge als falsche.
+ */
+export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?: Set<string>; onProgress?: OnProgress } = {}): Promise<ExtendPlan> {
+  const steps = tracker('extend', EXTEND_STAGES, opts.onProgress);
+  try {
+    steps.step('dna');
+    await ensureDna(h.tracks);
+    const intent = vibeFromTracks(h.playlist.name, h.tracks, getState().dna);
+    const rejects = getState().auto.extendRejects?.[h.playlist.id] ?? [];
+    const rejectedIds = new Set(rejects.map((r) => r.id));
+    // Künstler, die hier schon aussortiert wurden und nicht in der Playlist sind, kommen nicht mehr.
+    const inPlaylistArtists = new Set(h.tracks.flatMap((t) => t.artists.map((a) => a.name.toLowerCase())));
+    const rejectedArtists = new Set(rejects.map((r) => r.artist.toLowerCase()).filter((a) => a && !inPlaylistArtists.has(a)));
+    const blocked = (t: Track) =>
+      rejectedIds.has(t.id) || opts.exclude?.has(t.id) || t.artists.some((a) => rejectedArtists.has(a.name.toLowerCase()));
+
+    const inPlaylist = new Set(h.tracks.map((t) => t.id));
+    const artistCounts = new Map<string, number>();
+    for (const t of h.tracks) if (t.artists[0]) artistCounts.set(t.artists[0].name, (artistCounts.get(t.artists[0].name) ?? 0) + 1);
+    const topArtists = [...artistCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([n]) => n);
+    const [lo, hi] = intent.energy;
+    const vibe =
+      `Erweitere „${h.playlist.name}“ im exakt gleichen Vibe: Stimmung ${intent.moods.join('/') || 'gemischt'}, Energie ${Math.round(lo)}–${Math.round(hi)} von 5, ` +
+      `Genres ${intent.genres.join(', ') || 'gemischt'}. Gleiches Gefühl und gleiche Klangfarbe sind wichtiger als gleiches Genre. Keine Songs, die schon drin sind.` +
+      (rejects.length ? ` Nicht in diese Richtung: ${rejects.slice(-8).map((r) => r.label).join('; ')}.` : '');
+    const sample = [...h.tracks].sort(() => Math.random() - 0.5);
+    const playlistTaste: ai.Taste = {
+      topArtists,
+      genres: intent.genres,
+      favorites: sample.slice(0, 30).map(label),
+      vibe,
+    };
+
+    // Großzügig sammeln, die KI siebt danach streng aus.
+    const libPool = extendPlaylist(engineInput(), h.tracks, intent, Math.min(70, Math.round(count * 2.5))).filter((p) => !blocked(p.track));
+    const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 45_000));
+    const found = await Promise.race([
+      discoveries('similar', true, vibe, playlistTaste, steps, Math.min(40, Math.max(20, count))).catch(() => [] as []),
+      timeout,
+    ]);
+    const discPool = asPicks(found.filter((d) => !inPlaylist.has(d.track.id) && !blocked(d.track)));
+    const pool = [...libPool, ...discPool].slice(0, 100);
+    if (!pool.length) return { intent, add: [], checked: false, candidates: 0 };
+
+    steps.step('check');
+    try {
+      const { vibe: words, scores } = await ai.vibeCheck({
+        name: h.playlist.name,
+        sample: sample.slice(0, 50).map(label),
+        rejected: rejects.slice(-30).map((r) => r.label),
+        candidates: pool.map((p) => ({ title: p.track.name, artist: p.track.artists.map((a) => a.name).slice(0, 2).join(', ') })),
+      });
+      const ranked = pool
+        .map((p, i) => ({ p, s: scores[i] ?? 0 }))
+        .filter((x) => x.s >= MIN_SCORE)
+        .sort((a, b) => b.s - a.s || Math.random() - 0.5);
+      // Etwa 60 % aus den Likes, 40 % neu – aber nur aus dem, was die Prüfung bestanden hat.
+      const lib = ranked.filter((x) => x.p.source === 'library');
+      const disc = ranked.filter((x) => x.p.source === 'discovery');
+      const wantDisc = Math.round(count * intent.discoveryShare);
+      const takeDisc = disc.slice(0, Math.max(wantDisc, count - lib.length));
+      const takeLib = lib.slice(0, count - Math.min(takeDisc.length, count));
+      const add = [...takeLib, ...takeDisc]
+        .sort((a, b) => b.s - a.s)
+        .slice(0, count)
+        .map(({ p, s }) => ({ ...p, reason: s >= 9 ? 'Passt perfekt' : 'Passt zum Vibe' }));
+      steps.done();
+      return { intent, add, vibe: words, checked: true, candidates: pool.length };
+    } catch (e) {
+      if (!ai.isAiLimit(e)) console.warn('[vibecheck]', e);
+      // Ohne KI-Prüfung: nur die besten Treffer der Engine, Entdeckungen nur wenige.
+      const disc = discPool.sort(() => Math.random() - 0.5).slice(0, Math.round(count * 0.25));
+      const add = mergeDiscoveries(libPool.slice(0, count - disc.length), disc, count);
+      steps.done();
+      return { intent, add, checked: false, candidates: pool.length };
+    }
+  } catch (e) {
+    steps.stop();
+    throw e;
+  }
+}
+
+/** Merkt einen aussortierten Vorschlag für diese Playlist (wird beim nächsten Vorschlag gemieden). */
+export async function rejectExtend(playlistId: string, t: Track) {
+  const all = { ...(getState().auto.extendRejects ?? {}) };
+  const list = (all[playlistId] ?? []).filter((r) => r.id !== t.id);
+  all[playlistId] = [...list, { id: t.id, label: label(t), artist: t.artists[0]?.name ?? '' }].slice(-200);
+  const auto = { ...getState().auto, extendRejects: all };
+  setState({ auto });
+  await persist('auto', auto);
+}
+
+/** Nimmt ein versehentliches Aussortieren zurück. */
+export async function unrejectExtend(playlistId: string, trackId: string) {
+  const all = { ...(getState().auto.extendRejects ?? {}) };
+  all[playlistId] = (all[playlistId] ?? []).filter((r) => r.id !== trackId);
+  const auto = { ...getState().auto, extendRejects: all };
+  setState({ auto });
+  await persist('auto', auto);
 }
 
 /** Hängt die Vorschläge an. Die vorherige Version wird gemerkt, damit „Rückgängig“ geht. */
@@ -782,6 +1002,7 @@ export async function applyExtend(h: PlaylistHealth, add: PickedTrack[]) {
     await persist('auto', auto);
   }
   recordSuggested(add.filter((p) => p.source === 'library').map((p) => p.track.id));
+  markGuide({ extended: true });
   void loadPlaylists();
   toast(`„${h.playlist.name}“ hat ${uris.length} neue Songs.`, { href: `https://open.spotify.com/playlist/${h.playlist.id}` });
 }
@@ -799,6 +1020,14 @@ export async function undoExtend(playlistId: string) {
 }
 
 // ---------- Hintergrund-Automatik (Vercel Cron + Upstash Redis) ----------
+
+/** Schritt im geführten Einstieg abhaken. */
+export function markGuide(patch: NonNullable<AutoState['guide']>) {
+  const guide = { ...(getState().auto.guide ?? {}), ...patch };
+  const auto = { ...getState().auto, guide };
+  setState({ auto });
+  void persist('auto', auto);
+}
 
 async function autoApi<T>(method: 'GET' | 'POST' | 'DELETE', path: string, payload?: unknown): Promise<T> {
   const res = await fetch(`/api/auto/${path}`, {

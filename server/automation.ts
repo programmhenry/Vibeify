@@ -1,4 +1,5 @@
 // Läuft per Vercel Cron einmal am Tag: Tägliche Überraschung erneuern, am Monatsanfang die Monats-Playlist bauen.
+import { DAILY_LENGTH, MONTHLY_LENGTH } from '../src/engine/presets.js';
 import * as spotify from '../src/lib/spotify.js';
 import { dailySurprise, monthlyMix, monthName } from '../src/engine/auto.js';
 import type { EngineInput, Feedback, PickedTrack, SongDna, SuggestionHistory, Track } from '../src/engine/types.js';
@@ -110,13 +111,13 @@ export async function runForUser(userId: string, now = new Date()): Promise<stri
   const done: string[] = [];
 
   if (needDaily) {
-    const { tracks, seen } = dailySurprise(input, new Set(state.dailySeen ?? []), 30);
+    const { tracks, seen } = dailySurprise(input, new Set(state.dailySeen ?? []), DAILY_LENGTH);
     if (tracks.length) {
-      const id = await playlistFor(auto.dailyPlaylistId, 'Tägliche Überraschung', '30 fast vergessene Lieblingssongs, jeden Tag neu. · Vibeify', me.id);
+      const id = await playlistFor(auto.dailyPlaylistId, 'Tägliche Überraschung', `${DAILY_LENGTH} fast vergessene Lieblingssongs, jeden Tag neu. · Vibeify`, me.id);
       auto.dailyPlaylistId = id;
       await spotify.replaceItems(id, tracks.map((t) => t.uri));
       await spotify
-        .updateDetails(id, { description: `30 fast vergessene Lieblingssongs, neu am ${now.toLocaleDateString('de-DE', { timeZone: TZ })}. · Vibeify` })
+        .updateDetails(id, { description: `${DAILY_LENGTH} fast vergessene Lieblingssongs, neu am ${now.toLocaleDateString('de-DE', { timeZone: TZ })}. · Vibeify` })
         .catch(() => {});
       auto.dailyDate = today;
       state.dailySeen = [...seen];
@@ -127,15 +128,15 @@ export async function runForUser(userId: string, now = new Date()): Promise<stri
 
   if (needMonthly && short.length) {
     const favorites = short.slice(0, 25).map((t) => `${t.name} – ${t.artists[0]?.name ?? ''}`);
-    const found = await discover({ topArtists: [], genres: [], favorites }, 'mixed', 30, now).catch(() => ({ items: [] as { title: string; artist: string; why: string }[] }));
+    const found = await discover({ topArtists: [], genres: [], favorites }, 'mixed', 40, now).catch(() => ({ items: [] as { title: string; artist: string; why: string }[] }));
     const liked = new Set(library.map((t) => t.id));
     const discoveries: PickedTrack[] = [];
-    for (const s of found.items.slice(0, 30)) {
+    for (const s of found.items.slice(0, 40)) {
       const t = await spotify.findTrack(s.title, s.artist).catch(() => null);
       if (t && !liked.has(t.id) && !input.feedback.nope[t.id] && !discoveries.some((d) => d.track.id === t.id))
         discoveries.push({ track: t, status: 'forgotten', score: 1, source: 'discovery', reason: s.why });
     }
-    const { intent, tracks } = monthlyMix(input, short, discoveries, 40);
+    const { intent, tracks } = monthlyMix(input, short, discoveries, MONTHLY_LENGTH);
     if (tracks.length) {
       const id = await playlistFor(undefined, intent.name, `${intent.description} · Vibeify`, me.id);
       auto.monthly[month] = { id, url: `https://open.spotify.com/playlist/${id}` };

@@ -108,9 +108,11 @@ export async function topArtists(range: 'short_term' | 'medium_term' = 'medium_t
   return (data.items as any[]).map((a) => ({ id: a.id, name: a.name, genres: a.genres ?? [] }));
 }
 
-export async function recentlyPlayed(): Promise<{ track: Track; playedAt: string }[]> {
+export async function recentlyPlayed(): Promise<{ track: Track; playedAt: string; context?: string }[]> {
   const data = await sp('/me/player/recently-played?limit=50');
-  return (data.items as any[]).map((it) => ({ track: toTrack(it.track)!, playedAt: it.played_at })).filter((x) => x.track);
+  return (data.items as any[])
+    .map((it) => ({ track: toTrack(it.track)!, playedAt: it.played_at as string, context: (it.context?.uri as string | undefined) ?? undefined }))
+    .filter((x) => x.track);
 }
 
 // ---------- Suche ----------

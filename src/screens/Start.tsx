@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Play, Sparkles } from 'lucide-react';
-import { PRESETS, presetForPlaylistName } from '../engine/presets';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ArrowRight, Check, Play, Sparkles } from 'lucide-react';
+import { DAILY_LENGTH, PRESETS, presetForPlaylistName } from '../engine/presets';
 import { play } from '../lib/spotify';
 import { go, href } from '../lib/router';
 import {
+  DAILY_PALETTE,
+  byLastPlayed,
   currentMonthName,
+  lastPlayedText,
   disableAutomation,
   enableAutomation,
   currentMonthPlaylist,
   ensureDaily,
   ensureMonthly,
   libraryPulse,
+  markGuide,
+  paletteFor,
   playlistHealth,
   toast,
   useStore,
   type PlaylistHealth,
 } from '../lib/store';
-import { Button, Card, Cover, Progress, SectionTitle, fmt } from '../components/ui';
+import { Button, Card, Cover, Progress, SectionTitle, cx, fmt } from '../components/ui';
 
 export function Start() {
   const library = useStore((s) => s.library);
@@ -29,6 +34,9 @@ export function Start() {
   const [busyDaily, setBusyDaily] = useState(false);
   const [busyMonthly, setBusyMonthly] = useState(false);
   const monthly = currentMonthPlaylist();
+  // Echte Spotify-Cover zeigen, sobald es die Playlists gibt – so sieht die App aus wie Spotify.
+  const dailyImage = playlists.find((pl) => pl.id === auto.dailyPlaylistId)?.image;
+  const monthlyImage = playlists.find((pl) => pl.id === monthly?.id)?.image;
 
   const playPlaylist = async (id?: string) => {
     if (!id) return;
@@ -71,12 +79,18 @@ export function Start() {
         </form>
       </header>
 
+      <Guide />
+
       <section aria-label="Für heute" className="grid gap-5 lg:grid-cols-3">
         <Card className="flex flex-col gap-6 p-5 sm:flex-row sm:items-center md:p-7 lg:col-span-2">
-          <Cover title="Tägliche Überraschung" palette={{ bg: '#3D5AFE', dot: '#7C8CFF', ink: '#FFFFFF' }} size="lg" className="w-full max-w-[240px] shrink-0 shadow-[0_16px_40px_rgba(61,90,254,0.35)]" />
+          {dailyImage ? (
+            <img src={dailyImage} alt="" className="aspect-square w-full max-w-[240px] shrink-0 rounded-2xl object-cover shadow-[0_16px_40px_rgba(61,90,254,0.35)]" />
+          ) : (
+            <Cover title="Tägliche Überraschung" palette={DAILY_PALETTE} size="lg" className="w-full max-w-[240px] shrink-0 shadow-[0_16px_40px_rgba(61,90,254,0.35)]" />
+          )}
           <div className="flex flex-col gap-2.5">
             <span className="text-[13px] font-semibold uppercase tracking-wider text-muted">Für heute</span>
-            <span className="tight-2 text-[28px] font-bold leading-tight md:text-[34px]">30 Songs, die du fast vergessen hättest.</span>
+            <span className="tight-2 text-[28px] font-bold leading-tight md:text-[34px]">{DAILY_LENGTH} Songs, die du fast vergessen hättest.</span>
             <span className="text-base leading-snug text-muted">Jeden Tag neu. Keiner kommt doppelt, bis alle einmal dran waren.</span>
             <div className="mt-2 flex flex-wrap gap-2">
               {auto.dailyPlaylistId ? (
@@ -121,7 +135,11 @@ export function Start() {
 
       <section aria-label="Monats-Playlist">
         <Card className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center md:p-7">
-          <Cover title={currentMonthName()} palette={{ bg: '#141414', dot: '#2C2C2E', ink: '#FFFFFF' }} size="md" className="w-32 shrink-0 md:w-40" />
+          {monthlyImage ? (
+            <img src={monthlyImage} alt="" className="aspect-square w-32 shrink-0 rounded-2xl object-cover shadow-art md:w-40" />
+          ) : (
+            <Cover title={currentMonthName()} palette={paletteFor(currentMonthName())} size="md" className="w-32 shrink-0 md:w-40" />
+          )}
           <div className="flex flex-1 flex-col gap-1.5">
             <span className="text-[13px] font-semibold uppercase tracking-wider text-muted">Deine Monats-Playlist</span>
             <span className="tight-2 text-2xl font-bold">{currentMonthName()}</span>
@@ -175,6 +193,128 @@ export function Start() {
   );
 }
 
+/** Geführter Einstieg: was als Nächstes sinnvoll ist, mit Häkchen für Erledigtes. */
+function Guide() {
+  const guide = useStore((s) => s.auto.guide);
+  const automation = useStore((s) => s.automation);
+  const saved = useStore((s) => s.saved.length);
+  const playlists = useStore((s) => s.playlists);
+  const plays = useStore((s) => s.playlistPlays);
+  const me = useStore((s) => s.me);
+  const [busy, setBusy] = useState(false);
+  const favorite = useMemo(() => byLastPlayed(playlists.filter((p) => p.ownerId === me?.id && p.total >= 8 && !/vibeify|überraschung/i.test(p.name)), plays)[0], [playlists, plays, me]);
+  if (guide?.dismissed) return null;
+
+  const swiped = guide?.swiped ?? 0;
+  const steps: { done: boolean; title: string; text: string; action: ReactNode }[] = [
+    ...(automation.loaded && automation.available
+      ? [
+          {
+            done: automation.enabled,
+            title: 'Automatik einschalten',
+            text: 'Dann erneuert Vibeify deine Playlists jeden Morgen – auch wenn die App zu ist.',
+            action: (
+              <Button
+                variant="dark"
+                busy={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await enableAutomation();
+                  } catch (e) {
+                    toast((e as Error).message, { tone: 'error' });
+                  }
+                  setBusy(false);
+                }}
+              >
+                Einschalten
+              </Button>
+            ),
+          },
+        ]
+      : []),
+    {
+      done: swiped >= 10,
+      title: '10 Songs in Entdecken bewerten',
+      text: swiped ? `${Math.min(swiped, 10)} von 10. Jeder Swipe macht die Vorschläge genauer.` : 'Rechts behalten, links weg, Flamme für Banger. So lernt Vibeify deinen Geschmack.',
+      action: <GuideLink to="/entdecken">Entdecken</GuideLink>,
+    },
+    {
+      done: !!guide?.extended,
+      title: favorite ? `„${favorite.name}“ erweitern` : 'Eine Lieblings-Playlist erweitern',
+      text: 'Neue Songs im selben Vibe. Was nicht passt, sortierst du aus – Vibeify lernt daraus.',
+      action: <GuideLink to={favorite ? `/playlist/${favorite.id}` : '/playlists'}>Erweitern</GuideLink>,
+    },
+    {
+      done: !!guide?.cleaned,
+      title: 'Likes aufräumen',
+      text: 'Doppelte Versionen und nicht mehr verfügbare Songs finden. Nichts wird ohne deine Bestätigung entfernt.',
+      action: <GuideLink to="/aufraeumen">Aufräumen</GuideLink>,
+    },
+    {
+      done: saved > 0,
+      title: 'Einen Mix speichern',
+      text: 'Länge einstellen, Feinschliff, als Playlist in Spotify speichern.',
+      action: <GuideLink to="/mixe">Mixe</GuideLink>,
+    },
+  ];
+  const doneCount = steps.filter((x) => x.done).length;
+  if (doneCount === steps.length) return null;
+  const next = steps.findIndex((x) => !x.done);
+
+  return (
+    <section aria-labelledby="guide">
+      <Card className="p-5 md:p-7">
+        <div className="flex items-baseline justify-between gap-4">
+          <div>
+            <span className="text-[13px] font-semibold uppercase tracking-wider text-muted">
+              {doneCount} von {steps.length} erledigt
+            </span>
+            <h2 id="guide" className="tight-2 mt-1 text-2xl font-bold md:text-[30px]">
+              Was jetzt?
+            </h2>
+          </div>
+          <button type="button" className="text-[13px] font-medium text-muted hover:text-ink" onClick={() => markGuide({ dismissed: true })}>
+            Ausblenden
+          </button>
+        </div>
+        <Progress value={doneCount / steps.length} className="mt-4" />
+        <ol className="mt-4 divide-y divide-line">
+          {steps.map((x, i) => (
+            <li key={x.title} className="flex flex-wrap items-center gap-x-4 gap-y-3 py-4">
+              <span
+                aria-hidden="true"
+                className={cx(
+                  'flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-bold',
+                  x.done ? 'bg-go text-white' : i === next ? 'bg-accent text-white' : 'bg-line text-muted-2',
+                )}
+              >
+                {x.done ? <Check className="size-4" strokeWidth={3} /> : i + 1}
+              </span>
+              <div className="min-w-[200px] flex-1">
+                <p className={cx('text-[16px] font-semibold', x.done && 'text-muted line-through decoration-1')}>
+                  {x.title}
+                  {x.done && <span className="sr-only"> (erledigt)</span>}
+                </p>
+                {!x.done && <p className="mt-0.5 text-[14px] leading-snug text-muted">{x.text}</p>}
+              </div>
+              {!x.done && <div className="shrink-0">{x.action}</div>}
+            </li>
+          ))}
+        </ol>
+      </Card>
+    </section>
+  );
+}
+
+function GuideLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <a href={href(to)} className="inline-flex min-h-10 items-center rounded-full bg-line px-5 text-sm font-semibold text-accent transition hover:bg-accent-soft">
+      {children}
+    </a>
+  );
+}
+
 function Stat({ label, value, className }: { label: string; value: number; className?: string }) {
   return (
     <div className="flex items-baseline justify-between">
@@ -186,15 +326,18 @@ function Stat({ label, value, className }: { label: string; value: number; class
 
 function FreshAir({ playlists, meId }: { playlists: { id: string; name: string; ownerId: string; image?: string; total: number }[]; meId?: string }) {
   const [health, setHealth] = useState<PlaylistHealth[] | null>(null);
-  const candidates = useMemo(
-    () => playlists.filter((p) => p.ownerId === meId && p.total >= 8 && presetForPlaylistName(p.name) && !/vibeify|überraschung/i.test(p.name)).slice(0, 4),
-    [playlists, meId],
-  );
+  const plays = useStore((s) => s.playlistPlays);
+  const auto = useStore((s) => s.auto);
+  // Die zuletzt gehörten eigenen Playlists (ohne Vibeify-eigene), in dieser Reihenfolge.
+  const candidates = useMemo(() => {
+    const ownAuto = new Set([auto.dailyPlaylistId, ...Object.values(auto.monthly).map((m) => m.id)]);
+    return byLastPlayed(playlists.filter((p) => p.ownerId === meId && p.total >= 8 && !ownAuto.has(p.id) && !/vibeify|überraschung/i.test(p.name)), plays).slice(0, 4);
+  }, [playlists, meId, plays, auto]);
   useEffect(() => {
     if (!candidates.length) return;
     let alive = true;
     Promise.all(candidates.map((p) => playlistHealth(p).catch(() => null))).then((h) => {
-      if (alive) setHealth((h.filter(Boolean) as PlaylistHealth[]).sort((a, b) => b.loopShare - a.loopShare));
+      if (alive) setHealth(h.filter(Boolean) as PlaylistHealth[]);
     });
     return () => {
       alive = false;
@@ -204,7 +347,7 @@ function FreshAir({ playlists, meId }: { playlists: { id: string; name: string; 
   return (
     <section aria-labelledby="frisch">
       <SectionTitle>
-        <span id="frisch">Brauchen frische Luft</span>
+        <span id="frisch">Zuletzt gehört</span>
       </SectionTitle>
       <Card className="px-5 py-1.5 md:px-6">
         {(health ?? candidates.map((p) => null as PlaylistHealth | null)).map((h, i) => (
@@ -215,10 +358,11 @@ function FreshAir({ playlists, meId }: { playlists: { id: string; name: string; 
                 <span className="text-[17px] font-semibold">{h?.playlist.name ?? candidates[i].name}</span>
                 {h && <span className="text-[13px] font-semibold text-loop-ink">{Math.round(h.loopShare * 100)} % Dauerschleife</span>}
               </div>
+              {plays[h?.playlist.id ?? candidates[i].id] && <span className="-mt-1 text-[13px] text-muted">{lastPlayedText(plays[h?.playlist.id ?? candidates[i].id])}</span>}
               <Progress value={h?.loopShare ?? 0} color="var(--color-loop)" />
             </div>
             <a href={href(`/playlist/${h?.playlist.id ?? candidates[i].id}`)} className="rounded-full bg-line px-5 py-2.5 text-sm font-semibold text-accent">
-              Auffrischen
+              {presetForPlaylistName(h?.playlist.name ?? candidates[i].name) ? 'Auffrischen' : 'Erweitern'}
             </a>
           </div>
         ))}

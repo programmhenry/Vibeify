@@ -49,6 +49,6 @@ export default defineConfig(({ mode }) => {
   return {
     server: { port: 3000, host: '127.0.0.1' },
     plugins: [react(), tailwindcss(), localApi()],
-    test: { include: ['src/**/*.test.ts'] },
+    test: { include: ['src/**/*.test.ts', 'server/**/*.test.ts'] },
   };
 });

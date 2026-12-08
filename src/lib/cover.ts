@@ -43,5 +43,10 @@ export async function makeCover(title: string, palette: Palette, size = 640): Pr
   const lh = fontSize * 0.98;
   lines.forEach((l, i) => g.fillText(l, size * 0.07, size * 0.93 - (lines.length - 1 - i) * lh));
 
-  return c.toDataURL('image/jpeg', 0.86).split(',')[1];
+  // Spotify nimmt höchstens 256 KB (Base64). Notfalls Qualität senken.
+  for (const q of [0.86, 0.75, 0.6, 0.45]) {
+    const b64 = c.toDataURL('image/jpeg', q).split(',')[1];
+    if (b64.length <= 250_000) return b64;
+  }
+  return c.toDataURL('image/jpeg', 0.3).split(',')[1];
 }

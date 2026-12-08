@@ -5,11 +5,20 @@ import { buildMix } from '../engine/mix';
 import type { Intent } from '../engine/types';
 import { play } from '../lib/spotify';
 import { href, useRoute } from '../lib/router';
-import { customIntent, engineInput, generateMix, saveMix, toast, useStore, type MixResult } from '../lib/store';
+import { MIX_STAGES, customIntent, engineInput, generateMix, saveMix, toast, useStore, type MixResult } from '../lib/store';
+import { tracker, type ProgressInfo } from '../lib/progress';
 import { TrackRow } from '../components/TrackRow';
-import { Button, Card, Cover, Segmented, Toggle, cx, duration } from '../components/ui';
+import { Button, Card, Cover, LoadingProgress, Segmented, Toggle, cx, duration } from '../components/ui';
 
 const cache = new Map<string, MixResult>();
+
+// Gewünschte Länge für Vorlagen merken (z. B. immer 80 Songs).
+const LENGTH_KEY = 'vibeify.mixLength';
+const savedLength = (): number | undefined => {
+  const n = Number(localStorage.getItem(LENGTH_KEY));
+  return n >= 10 && n <= 150 ? n : undefined;
+};
+const lengthLabel = (n: number) => `${n} Songs · ca. ${n * 3.4 >= 90 ? `${(n * 3.4 / 60).toFixed(1).replace('.', ',')} Std.` : `${Math.round(n * 3.4)} Min.`}`;
 
 export function MixList() {
   const saved = useStore((s) => s.saved);
@@ -56,6 +65,7 @@ export function MixScreen({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [avoidRecent, setAvoidRecent] = useState(true);
   const [refine, setRefine] = useState('');
+  const [progress, setProgress] = useState<ProgressInfo | null>(null);
 
   const target = useMemo(
     () => (preset ? playlists.find((p) => p.ownerId === me?.id && presetForPlaylistName(p.name)?.id === preset.id && !/vibeify/i.test(p.name)) : undefined),
@@ -74,12 +84,19 @@ export function MixScreen({ id }: { id: string }) {
     async (intent?: Intent, exclude?: Set<string>, label = 'load') => {
       setBusy(label);
       setError(null);
+      setProgress(null);
+      const steps = tracker('mix', MIX_STAGES, setProgress);
       try {
         let i = intent;
-        if (!i && id === 'custom') i = await customIntent(q);
-        const m = await generateMix({ presetId: preset?.id, intent: i, exclude, ignoreHistory: !avoidRecent });
+        if (!i && id === 'custom') {
+          steps.step('intent');
+          i = await customIntent(q);
+        }
+        const m = await generateMix({ presetId: preset?.id, intent: i, exclude, ignoreHistory: !avoidRecent, length: i ? undefined : savedLength(), steps });
+        steps.done();
         update(m);
       } catch (e) {
+        steps.stop();
         setError((e as Error).message);
       } finally {
         setBusy(null);
@@ -163,7 +180,7 @@ export function MixScreen({ id }: { id: string }) {
             </Button>
           </Card>
         ) : (
-          <MixSkeleton label={id === 'custom' ? `Gemini versteht „${q}“ …` : 'Mische …'} />
+          <MixSkeleton progress={progress} label={id === 'custom' ? `KI versteht „${q}“ …` : 'Mische …'} />
         )}
       </div>
     );
@@ -207,6 +224,9 @@ export function MixScreen({ id }: { id: string }) {
       </div>
 
       <section aria-label="Songliste" className={cx('min-w-0 flex-[999_1_540px] rounded-3xl bg-white p-2 shadow-card md:p-3', busy === 'tweak' && 'opacity-60 transition')}>
+        {busy && busy !== 'save' && busy !== 'replace' && progress && progress.pct < 1 && progress.etaSec !== 0 && (
+          <LoadingProgress p={progress} className="px-3 pb-2 pt-3" />
+        )}
         <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line px-3 pb-3.5 pt-2.5 text-[13px] text-muted-2">
           <Legend color="bg-accent" label={`Vergessen ${counts.forgotten}`} />
           <Legend color="bg-faint" label={`Rotation ${counts.rotation}`} />
@@ -227,6 +247,21 @@ export function MixScreen({ id }: { id: string }) {
       <aside aria-label="Mix einstellen" className="flex w-full flex-col gap-4 lg:max-w-[340px] lg:flex-[1_1_300px]">
         <Card className="flex flex-col gap-6 p-6">
           <h2 className="tight-2 text-xl font-bold">Feinschliff</h2>
+          <Slider
+            id="length"
+            label="Länge"
+            valueLabel={lengthLabel(intent.length)}
+            valueClass="text-accent"
+            min={10}
+            max={150}
+            step={5}
+            value={intent.length}
+            onChange={(v) => {
+              if (preset) localStorage.setItem(LENGTH_KEY, String(v));
+              tweak({ length: v });
+            }}
+            hint={preset ? 'Wird für alle Vorlagen gemerkt' : undefined}
+          />
           <Slider
             id="loop"
             label="Dauerschleife-Anteil"
@@ -340,14 +375,14 @@ function BackLink({ className }: { className?: string }) {
   );
 }
 
-function MixSkeleton({ label }: { label: string }) {
+function MixSkeleton({ label, progress }: { label: string; progress: ProgressInfo | null }) {
   return (
     <div className="mt-6 flex flex-col gap-6">
       <div className="flex items-end gap-6">
         <div className="skeleton aspect-square w-[132px] rounded-2xl md:w-[232px]" />
-        <div className="flex flex-col gap-3">
-          <span className="text-sm font-semibold text-accent">{label}</span>
-          <div className="skeleton h-10 w-64 rounded-xl" />
+        <div className="flex w-full max-w-[360px] flex-col gap-3">
+          <LoadingProgress p={progress} fallback={label} />
+          <div className="skeleton h-10 w-64 max-w-full rounded-xl" />
         </div>
       </div>
       <Card className="flex flex-col gap-3 p-4">

@@ -9,9 +9,16 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 429) throw new AiLimitError(data.error || 'Das KI-Tageslimit ist erreicht.');
   if (!res.ok) throw new Error(data.error || `KI-Fehler ${res.status}`);
   return data as T;
 }
+
+/** Gemini-Tageslimit erreicht: KI-Funktionen pausieren, alles andere läuft weiter. */
+export class AiLimitError extends Error {
+  readonly limit = true;
+}
+export const isAiLimit = (e: unknown) => !!(e as AiLimitError)?.limit;
 
 export async function classify(tracks: Track[]): Promise<Record<string, SongDna>> {
   const { dna } = await post<{ dna: Record<string, SongDna> }>('dna', {
@@ -41,4 +48,9 @@ export interface Taste {
 
 export async function discoverSongs(taste: Taste, mode: 'tiktok' | 'new' | 'similar' | 'mixed', count = 30) {
   return post<{ items: Suggestion[]; sources: { title?: string; uri?: string }[] }>('discover', { taste, mode, count });
+}
+
+/** Strenger KI-Check: Wie gut passt jeder Kandidat (0–10) in diese Playlist? */
+export async function vibeCheck(input: { name: string; sample: string[]; rejected: string[]; candidates: { title: string; artist: string }[] }) {
+  return post<{ vibe: string; scores: Record<number, number> }>('vibecheck', input);
 }

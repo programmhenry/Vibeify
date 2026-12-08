@@ -4,7 +4,18 @@ import { GoogleGenAI } from '@google/genai';
 // Vercel-Konfiguration ohne Änderung weiterläuft (der Client liest ihn nicht mehr aus).
 const apiKey = () => process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
 
-const MODELS = () => [process.env.GEMINI_MODEL, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'].filter(Boolean) as string[];
+// Im kostenlosen Kontingent hat jedes Modell ein eigenes Tageslimit (z. B. 20 Anfragen).
+// Deshalb eine lange Kette: ist ein Modell erschöpft oder abgeschaltet, übernimmt das nächste.
+const FLASH = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3-flash-preview'];
+const LITE = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite'];
+const BEST = 'gemini-4-hydrogen';
+/** quality: bestes Modell zuerst (Entdecken, Vibe-Check). bulk: Flash zuerst, damit das beste Kontingent frei bleibt (Song-DNA). */
+export type Tier = 'quality' | 'bulk';
+const MODELS = (tier: Tier) => {
+  const own = process.env.GEMINI_MODEL;
+  const chain = tier === 'bulk' ? [...FLASH, ...LITE, BEST, own] : [own, BEST, ...FLASH, ...LITE];
+  return [...new Set(chain.filter(Boolean) as string[])];
+};
 
 let client: GoogleGenAI | null = null;
 function ai() {
@@ -19,17 +30,37 @@ export class HttpError extends Error {
   }
 }
 
-let workingModel: string | null = null;
+/** Modell → Zeitpunkt, ab dem es wieder versucht wird (pro Funktions-Instanz). */
+const blockedUntil = new Map<string, number>();
 
-/** JSON-Antwort von Gemini mit Schema; probiert bei „Modell unbekannt“ das nächste Modell. */
+/** „Please retry in 10h34m58s“ → Millisekunden (mind. 30 s, sonst 1 h). */
+export function retryMs(msg: string): number {
+  const m = /retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i.exec(msg);
+  if (!m || !(m[1] || m[2] || m[3])) return 60 * 60_000;
+  const ms = ((+(m[1] ?? 0) * 60 + +(m[2] ?? 0)) * 60 + +(m[3] ?? 0)) * 1000;
+  return Math.max(30_000, ms);
+}
+
+export function classifyError(e: unknown): 'gone' | 'quota' | 'busy' | 'other' {
+  const msg = String((e as Error)?.message ?? e);
+  if (/RESOURCE_EXHAUSTED|"code":\s*429|\b429\b|quota/i.test(msg)) return 'quota';
+  if (/no longer available|NOT_FOUND|"code":\s*404|unsupported|not supported|invalid model/i.test(msg)) return 'gone';
+  if (/UNAVAILABLE|overloaded|INTERNAL|DEADLINE|"code":\s*50[034]/i.test(msg)) return 'busy';
+  return 'other';
+}
+
+/** JSON-Antwort von Gemini mit Schema; wechselt bei Limit, Ausfall oder unbekanntem Modell zum nächsten. */
 export async function generateJson<T>(opts: {
   system: string;
   prompt: string;
   schema: unknown;
   search?: boolean;
   temperature?: number;
-}): Promise<{ data: T; sources: { title?: string; uri?: string }[] }> {
-  const candidates = workingModel ? [workingModel] : MODELS();
+  tier?: Tier;
+}): Promise<{ data: T; sources: { title?: string; uri?: string }[]; model: string }> {
+  const now = Date.now();
+  const candidates = MODELS(opts.tier ?? 'quality').filter((m) => (blockedUntil.get(m) ?? 0) <= now);
+  let quotaHit = !candidates.length;
   let lastError: unknown;
   for (const model of candidates) {
     try {
@@ -44,16 +75,24 @@ export async function generateJson<T>(opts: {
           ...(opts.search ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
-      workingModel = model;
-      const text = res.text ?? '';
-      const data = JSON.parse(text) as T;
+      const data = JSON.parse(res.text ?? '') as T;
       const chunks = res.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      return { data, sources: chunks.map((c) => ({ title: c.web?.title, uri: c.web?.uri })) };
+      return { data, sources: chunks.map((c) => ({ title: c.web?.title, uri: c.web?.uri })), model };
     } catch (e) {
       lastError = e;
+      if (e instanceof SyntaxError) continue; // unvollständiges JSON: nächstes Modell
+      const kind = classifyError(e);
       const msg = String((e as Error)?.message ?? e);
-      if (!/not found|404|unsupported|not supported|invalid model/i.test(msg)) break;
+      if (kind === 'gone') blockedUntil.set(model, Date.now() + 24 * 60 * 60_000);
+      else if (kind === 'quota') {
+        quotaHit = true;
+        blockedUntil.set(model, Date.now() + retryMs(msg));
+      } else if (kind === 'busy') blockedUntil.set(model, Date.now() + 60_000);
+      else break;
     }
+  }
+  if (quotaHit) {
+    throw new HttpError(429, 'Das KI-Tageslimit ist erreicht. Morgen früh geht es weiter – alles ohne KI funktioniert weiterhin.');
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }

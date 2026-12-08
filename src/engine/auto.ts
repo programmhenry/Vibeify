@@ -63,7 +63,7 @@ export function monthlyMix(
   input: EngineInput,
   topShortTracks: Track[],
   discoveries: PickedTrack[],
-  length = 40,
+  length = 60,
   rng: Rng = defaultRng,
 ): { intent: Intent; tracks: PickedTrack[] } {
   const date = new Date(input.now ?? Date.now());
@@ -71,7 +71,7 @@ export function monthlyMix(
     .slice(0, 25)
     .sort((a, b) => Number(!!input.feedback.bangers[b.id]) - Number(!!input.feedback.bangers[a.id]))
     .filter((t) => !input.feedback.nope[t.id])
-    .slice(0, 12)
+    .slice(0, Math.max(10, Math.round(length * 0.25)))
     .map<PickedTrack>((t) => ({ track: t, status: 'loop', score: 1, source: 'library', reason: 'Oft gehört im letzten Monat' }));
 
   const genres = topGenres(topShortTracks.map((t) => t.id), input.dna);
@@ -84,19 +84,21 @@ export function monthlyMix(
     moods: [],
     loopShare: 0,
     discoveryShare: 0,
-    length: 8,
+    length,
     curve: 'flat',
     bangerBias: true,
     minAgeDays: 90,
   };
   const have = new Set(fav.map((p) => p.track.id));
-  const forgotten = buildMix(input, intent, rng, have)
+  // Genug vergessene Banger auf Vorrat, falls die Suche wenig Neues findet.
+  const pool = buildMix(input, intent, rng, have)
     .filter((p) => p.status !== 'loop')
     .map((p) => ({ ...p, reason: 'Vergessener Banger' }));
-
+  const forgottenShare = Math.max(8, Math.round(length * 0.3));
+  const newOnes = discoveries.filter((d) => !have.has(d.track.id)).slice(0, Math.max(0, length - fav.length - forgottenShare));
+  const forgotten = pool.slice(0, Math.max(forgottenShare, length - fav.length - newOnes.length));
   const library = shuffle([...fav, ...forgotten], rng);
-  const newOnes = discoveries.filter((d) => !have.has(d.track.id)).slice(0, Math.max(0, length - library.length));
-  return { intent: { ...intent, length, discoveryShare: newOnes.length / length }, tracks: mergeDiscoveries(library, newOnes, length) };
+  return { intent: { ...intent, discoveryShare: newOnes.length / length }, tracks: mergeDiscoveries(library, newOnes, length) };
 }
 
 export interface RefreshPlan {

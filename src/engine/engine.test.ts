@@ -83,10 +83,10 @@ describe('buildMix', () => {
   it('hält die Länge, passt zur Absicht und respektiert die Dauerschleife-Quote', () => {
     const i = input();
     const mix = buildMix(i, gym, seeded(1));
-    expect(mix).toHaveLength(28);
+    expect(mix).toHaveLength(gym.length);
     expect(mix.every((p) => i.dna[p.track.id].energy >= 3)).toBe(true);
     const loops = mix.filter((p) => p.status === 'loop').length;
-    expect(loops).toBeLessThanOrEqual(Math.round(28 * gym.loopShare) + 1);
+    expect(loops).toBeLessThanOrEqual(Math.round(gym.length * gym.loopShare) + 1);
   });
 
   it('höchstens 2 Songs pro Künstler und keine gleichen Künstler direkt hintereinander', () => {
@@ -183,10 +183,15 @@ describe('Automatische Playlists', () => {
     const { intent, tracks } = monthlyMix(i, topShort, disc, 40, seeded(4));
     expect(intent.name).toBe('Dezember ’26');
     expect(tracks).toHaveLength(40);
-    expect(tracks.filter((p) => p.reason === 'Oft gehört im letzten Monat')).toHaveLength(12);
-    expect(tracks.filter((p) => p.source === 'discovery').length).toBe(20);
+    // 25 % Favoriten (mind. 10), 30 % Vergessenes, Rest neu
+    expect(tracks.filter((p) => p.reason === 'Oft gehört im letzten Monat')).toHaveLength(10);
+    expect(tracks.filter((p) => p.source === 'discovery').length).toBe(18);
     expect(new Set(tracks.map((p) => p.track.id)).size).toBe(40);
     expect(monthName(new Date('2027-01-02'))).toBe('Januar ’27');
+    // Findet die Suche wenig Neues, füllen vergessene Banger auf die volle Länge auf.
+    const few = monthlyMix(i, topShort, disc.slice(0, 3), 60, seeded(5)).tracks;
+    expect(few).toHaveLength(60);
+    expect(few.filter((p) => p.source === 'discovery')).toHaveLength(3);
   });
 
   it('Auffrischen ersetzt Dauerschleife, behält Flammen und Länge', () => {

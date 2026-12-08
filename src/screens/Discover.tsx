@@ -4,8 +4,10 @@ import { Flame, Heart, Play, RotateCcw, X } from 'lucide-react';
 import { dailySurprise } from '../engine/auto';
 import type { Track } from '../engine/types';
 import { play } from '../lib/spotify';
-import { discoveries, engineInput, getState, like, markNope, saveMix, toast, toggleBanger, type DiscoverMode } from '../lib/store';
-import { Button, Segmented, Toggle, cx } from '../components/ui';
+import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, markNope, saveMix, toast, toggleBanger, type DiscoverMode } from '../lib/store';
+import { isAiLimit } from '../lib/ai';
+import { tracker, type ProgressInfo } from '../lib/progress';
+import { Button, LoadingProgress, Segmented, Toggle, cx } from '../components/ui';
 
 type Source = DiscoverMode | 'forgotten';
 interface Card {
@@ -27,24 +29,29 @@ export function Discover() {
   const [source, setSource] = useState<Source>('mixed');
   const [cards, setCards] = useState<Card[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; limit: boolean } | null>(null);
+  const [progress, setProgress] = useState<ProgressInfo | null>(null);
   const [done, setDone] = useState<{ card: Card; verdict: Verdict }[]>([]);
   const [autoplay, setAutoplay] = useState(false);
 
   const load = useCallback(async (src: Source, force = false) => {
     setLoading(true);
     setError(null);
+    setProgress(null);
+    const steps = tracker('discover', DISCOVER_STAGES, setProgress);
     try {
       if (src === 'forgotten') {
         const { tracks } = dailySurprise(engineInput(), new Set(), 40);
         setCards(tracks.map((t) => ({ track: t, why: `Geliked ${new Date(t.addedAt).getFullYear()}, lange nicht gehört`, kind: 'forgotten' })));
       } else {
-        const items = await discoveries(src, force);
+        const items = await discoveries(src, force, undefined, undefined, steps);
         const nope = getState().feedback.nope;
         setCards(items.filter((d) => !nope[d.track.id]).sort(() => Math.random() - 0.5).map((d) => ({ track: d.track, why: d.why, kind: d.kind })));
       }
+      steps.done();
     } catch (e) {
-      setError((e as Error).message);
+      steps.stop();
+      setError({ text: (e as Error).message, limit: isAiLimit(e) });
       setCards([]);
     } finally {
       setLoading(false);
@@ -64,6 +71,7 @@ export function Discover() {
     if (!top) return;
     setCards((c) => c.slice(1));
     setDone((d) => [{ card: top, verdict }, ...d]);
+    markGuide({ swiped: (getState().auto.guide?.swiped ?? 0) + 1 });
     try {
       if (verdict === 'nope') markNope(top.track.id);
       else if (top.kind === 'forgotten') {
@@ -121,11 +129,23 @@ export function Discover() {
           {loading ? (
             <div className="absolute inset-0 flex flex-col justify-end gap-3 overflow-hidden rounded-[28px] bg-white p-6 shadow-lift">
               <div className="skeleton absolute inset-x-0 top-0 h-[70%]" />
-              <span className="relative text-sm font-semibold text-accent">{source === 'forgotten' ? 'Suche Vergessenes …' : 'Gemini durchsucht TikTok-Trends und Neuerscheinungen …'}</span>
-              <div className="skeleton relative h-6 w-3/4 rounded" />
+              {source === 'forgotten' ? (
+                <span className="relative text-sm font-semibold text-accent">Suche Vergessenes …</span>
+              ) : (
+                <LoadingProgress p={progress} fallback="KI durchsucht Trends und Neuerscheinungen …" className="relative" />
+              )}
             </div>
           ) : error ? (
-            <EmptyCard title="Das hat nicht geklappt." text={error} action={() => load(source, true)} actionLabel="Nochmal" />
+            error.limit ? (
+              <EmptyCard
+                title="KI macht Pause."
+                text="Das kostenlose KI-Tageslimit ist für heute verbraucht. Morgen früh gibt es wieder neue Vorschläge. Bis dahin: deine vergessenen Likes."
+                action={() => setSource('forgotten')}
+                actionLabel="Vergessene Likes zeigen"
+              />
+            ) : (
+              <EmptyCard title="Das hat nicht geklappt." text={error.text} action={() => load(source, true)} actionLabel="Nochmal" />
+            )
           ) : !top ? (
             <EmptyCard
               title="Alles durch."

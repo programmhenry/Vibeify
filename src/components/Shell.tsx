@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import { Compass, Home, ListMusic, Music2, Sparkles, Trash2 } from 'lucide-react';
 import { href, useRoute } from '../lib/router';
-import { useStore } from '../lib/store';
+import { etaText, rateEta } from '../lib/progress';
+import { useStore, type State } from '../lib/store';
 import { cx, fmt } from './ui';
 
 const TABS = [
@@ -102,14 +103,29 @@ function Avatar({ name, image }: { name?: string; image?: string }) {
   );
 }
 
-function BackgroundWork({ dna, syncing }: { dna: { done: number; total: number; running: boolean }; syncing: boolean }) {
-  if (dna.running)
+function BackgroundWork({ dna, syncing }: { dna: State['dna_progress']; syncing: boolean }) {
+  if (dna.paused && dna.done < dna.total)
+    return (
+      <span className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-medium text-muted-2 shadow-card" title="Das kostenlose KI-Tageslimit ist erreicht. Beim nächsten Öffnen (ab morgen) geht es automatisch weiter.">
+        <span className="size-1.5 rounded-full bg-loop" />
+        Song-DNA {fmt(dna.done)} / {fmt(dna.total)} · morgen weiter
+      </span>
+    );
+  if (dna.running) {
+    const eta = dna.startedAt
+      ? etaText({ label: '', pct: dna.done / Math.max(1, dna.total), etaSec: (() => {
+          const ms = rateEta(Date.now() - dna.startedAt, dna.done - (dna.startDone ?? 0), dna.total - (dna.startDone ?? 0));
+          return ms === null ? null : Math.round(ms / 1000);
+        })() })
+      : '';
     return (
       <span className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-medium text-muted-2 shadow-card" title="Gemini analysiert Energie, Stimmung und Genre jedes Songs">
         <span className="size-1.5 animate-pulse rounded-full bg-accent" />
         Song-DNA {fmt(dna.done)} / {fmt(dna.total)}
+        {eta && dna.done > (dna.startDone ?? 0) ? <span className="text-muted max-sm:hidden">· {eta}</span> : null}
       </span>
     );
+  }
   if (syncing)
     return (
       <span className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-medium text-muted-2 shadow-card">

@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Art, Button, Card, Cover, SectionTitle, fmt } from '../components/ui';
 import { findDuplicates, findUnavailable, timeCapsules, type DuplicateGroup, type TimeCapsule } from '../engine/cleanup';
 import { presetForPlaylistName } from '../engine/presets';
 import type { Track } from '../engine/types';
-import { paletteFor, saveCapsule, toast, unlike, useStore } from '../lib/store';
+import { getState, markGuide, paletteFor, saveCapsule, toast, unlike, useStore } from '../lib/store';
 
 const PREVIEW_LIMIT = 8;
 type Removal = 'duplicates' | 'unavailable' | string[];
@@ -18,6 +18,9 @@ function versionLabel(track: Track) {
 }
 
 export function Cleanup() {
+  useEffect(() => {
+    if (!getState().auto.guide?.cleaned) markGuide({ cleaned: true });
+  }, []);
   const library = useStore((s) => s.library);
   const dna = useStore((s) => s.dna);
   const playlists = useStore((s) => s.playlists);
