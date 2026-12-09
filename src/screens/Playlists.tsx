@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, Shuffle } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ImagePlus, Shuffle } from 'lucide-react';
+import { CoverStudio } from '../components/CoverStudio';
 import type { PickedTrack } from '../engine/types';
 import { TrackRow } from '../components/TrackRow';
 import { PreviewBar } from '../components/PreviewBar';
@@ -239,6 +240,7 @@ function PlaylistPreview({ playlist }: { playlist: PlaylistInfo }) {
   const [revision, setRevision] = useState(0);
   // Gym/Running & Co. werden aufgefrischt, alles andere (z. B. sentimentale Playlists) erweitert.
   const [mode, setMode] = useState<Mode>(presetForPlaylistName(playlist.name) ? 'refresh' : 'extend');
+  const [studio, setStudio] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -273,9 +275,29 @@ function PlaylistPreview({ playlist }: { playlist: PlaylistInfo }) {
                 {fmt(health.tracks.length)} Songs · <span className="text-loop-ink">{Math.round(health.loopShare * 100)} % Dauerschleife</span>
               </p>
             )}
+            <button
+              type="button"
+              onClick={() => setStudio((v) => !v)}
+              aria-expanded={studio}
+              className="mt-1 inline-flex w-fit items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-[13px] font-semibold shadow-card transition hover:text-accent"
+            >
+              <ImagePlus className="size-4" /> {studio ? 'Cover-Studio schließen' : 'Cover gestalten'}
+            </button>
           </div>
         </div>
       </header>
+      {studio && (
+        <div className="mt-6">
+          <CoverStudio
+            playlistId={playlist.id}
+            name={playlist.name}
+            onDone={() => {
+              setStudio(false);
+              void loadPlaylists();
+            }}
+          />
+        </div>
+      )}
 
       <Segmented
         className="mt-6 max-w-[360px]"
