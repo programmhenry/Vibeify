@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, Shuffle } from 'lucide-react';
+import type { PickedTrack } from '../engine/types';
 import { TrackRow } from '../components/TrackRow';
+import { PreviewBar } from '../components/PreviewBar';
 import { Art, Button, Card, Cover, LoadingProgress, Progress, SectionTitle, Segmented, fmt } from '../components/ui';
 import type { ProgressInfo } from '../lib/progress';
 import type { RefreshPlan } from '../engine/auto';
@@ -373,6 +375,12 @@ function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () =>
     }
   };
 
+  const removePick = (pick: PickedTrack) => {
+    setPlan((p) => p && { ...p, add: p.add.filter((x) => x.track.id !== pick.track.id) });
+    setRemoved((n) => n + 1);
+    void rejectExtend(id, pick.track);
+  };
+
   const vibe = plan?.intent;
   const fromLikes = plan?.add.filter((p) => p.source === 'library').length ?? 0;
   return (
@@ -432,20 +440,22 @@ function ExtendPanel({ health, onDone }: { health: PlaylistHealth; onDone: () =>
                 ? `${removed} aussortiert – Vibeify merkt sich das für „${health.playlist.name}“.`
                 : 'Was nicht passt, mit × aussortieren: Vibeify lernt daraus für diese Playlist.'}
             </p>
+            {!busy && (
+              <div className="px-1 pb-3 pt-1">
+                <PreviewBar
+                  picks={plan.add}
+                  onRemove={removePick}
+                  groups={[{ label: 'Alle vorhören' }, ...(fromLikes > 0 && fromLikes < plan.add.length ? [{ label: 'Nur neue', filter: (p: PickedTrack) => p.source === 'discovery' }] : [])]}
+                  hint="Jeder Song läuft ab der besten Stelle. Du entscheidest: passt oder raus. Erst danach wird hinzugefügt."
+                />
+              </div>
+            )}
             {plan.add.map((pick) => (
               <TrackRow
                 key={pick.track.id}
                 pick={pick}
                 compact
-                onRemove={
-                  busy
-                    ? undefined
-                    : () => {
-                        setPlan((p) => p && { ...p, add: p.add.filter((x) => x.track.id !== pick.track.id) });
-                        setRemoved((n) => n + 1);
-                        void rejectExtend(id, pick.track);
-                      }
-                }
+                onRemove={busy ? undefined : () => removePick(pick)}
               />
             ))}
           </Card>

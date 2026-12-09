@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Play, Shuffle } from 'lucide-react';
 import { PRESETS, presetById, presetForPlaylistName } from '../engine/presets';
 import { buildMix } from '../engine/mix';
-import type { Intent } from '../engine/types';
+import type { Intent, PickedTrack } from '../engine/types';
 import { play } from '../lib/spotify';
 import { href, useRoute } from '../lib/router';
 import { MIX_STAGES, customIntent, engineInput, generateMix, saveMix, toast, useStore, type MixResult } from '../lib/store';
 import { tracker, type ProgressInfo } from '../lib/progress';
 import { TrackRow } from '../components/TrackRow';
+import { PreviewBar } from '../components/PreviewBar';
 import { Button, Card, Cover, LoadingProgress, Segmented, Toggle, cx, duration } from '../components/ui';
 
 const cache = new Map<string, MixResult>();
@@ -237,6 +238,22 @@ export function MixScreen({ id }: { id: string }) {
           <p className="mx-3 mt-3 rounded-xl bg-accent-soft px-3 py-2 text-[13px] text-accent-ink">
             Gemini analysiert gerade deine Songs. Bis die Song-DNA fertig ist, sind die Mixe noch grob.
           </p>
+        )}
+        {mix.picks.length > 0 && (
+          <div className="px-1 pt-3 md:px-2">
+            <PreviewBar
+              picks={mix.picks}
+              onRemove={(p) => {
+                const i = mix.picks.findIndex((x) => x.track.id === p.track.id);
+                if (i >= 0) remove(i);
+              }}
+              groups={[
+                ...(counts.discovery > 0 ? [{ label: 'Neue vorhören', filter: (p: PickedTrack) => p.source === 'discovery' }] : []),
+                { label: counts.discovery > 0 ? 'Alle' : 'Durchhören' },
+              ]}
+              hint="Song für Song ab der besten Stelle reinhören: passt oder raus. Gespeichert wird erst, wenn du willst."
+            />
+          </div>
         )}
         {mix.picks.map((p, i) => (
           <TrackRow key={p.track.id + i} pick={p} index={i} onSwap={p.source === 'library' ? () => swap(i) : undefined} onRemove={() => remove(i)} />

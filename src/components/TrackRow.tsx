@@ -1,6 +1,6 @@
-import { ArrowLeftRight, Play, X } from 'lucide-react';
+import { ArrowLeftRight, FastForward, Play, X } from 'lucide-react';
 import type { PickedTrack } from '../engine/types';
-import { play } from '../lib/spotify';
+import { NO_DEVICE, previewTrack, usePreviewId } from '../lib/preview';
 import { toast, toggleBanger, useStore } from '../lib/store';
 import { Art, FlameButton, StatusChip, cx } from './ui';
 
@@ -25,6 +25,7 @@ export function TrackRow({
   const banger = useStore((s) => !!s.feedback.bangers[pick.track.id]);
   const viral = useStore((s) => s.dna[pick.track.id]?.viral === 2);
   const t = pick.track;
+  const playing = usePreviewId() === t.id;
 
   const chip =
     pick.source === 'discovery' ? (
@@ -35,18 +36,18 @@ export function TrackRow({
       <StatusChip status={pick.status} label={pick.status === 'forgotten' ? `Vergessen${yearLabel(t.addedAt)}` : undefined} />
     );
 
+  // Ab der besten Stelle anspielen; läuft er schon, 15 s weiter.
   const onPlay = async () => {
-    const ok = await play({ uris: [t.uri], positionMs: 30_000 }).catch(() => false);
-    if (!ok) toast('Öffne Spotify auf einem Gerät, dann spielt Vibeify dort ab.', { href: `https://open.spotify.com/track/${t.id}` });
+    if (!(await previewTrack(t))) toast(NO_DEVICE, { href: `https://open.spotify.com/track/${t.id}` });
   };
 
   return (
-    <div className="group flex items-center gap-3 rounded-xl px-2 py-2 transition hover:bg-[#F7F7F9] md:gap-3.5 md:px-3">
+    <div data-track-id={t.id} className={cx('group flex items-center gap-3 rounded-xl px-2 py-2 transition md:gap-3.5 md:px-3', playing ? 'bg-accent-soft' : 'hover:bg-[#F7F7F9]')}>
       {index !== undefined && !compact && <span className="hidden w-5 text-right text-[13px] text-faint md:block">{index + 1}</span>}
-      <button type="button" onClick={onPlay} aria-label={`${t.name} abspielen`} className="relative shrink-0">
+      <button type="button" onClick={onPlay} aria-label={playing ? `${t.name}: 15 s weiter` : `${t.name} vorhören`} title={playing ? '15 s weiter' : 'Vorhören ab der besten Stelle'} className="relative shrink-0">
         <Art src={t.album.image} className="size-11" />
-        <span className="absolute inset-0 grid place-items-center rounded-lg bg-black/40 text-white opacity-0 transition group-hover:opacity-100">
-          <Play className="size-4" fill="currentColor" />
+        <span className={cx('absolute inset-0 grid place-items-center rounded-lg bg-black/40 text-white transition', playing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 max-md:opacity-100 max-md:bg-black/25')}>
+          {playing ? <FastForward className="size-4" fill="currentColor" /> : <Play className="size-4" fill="currentColor" />}
         </span>
       </button>
       <div className="min-w-0 flex-1">

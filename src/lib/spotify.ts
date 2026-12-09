@@ -291,6 +291,11 @@ export async function uploadCover(playlistId: string, jpegBase64: string) {
 
 // ---------- Abspielen ----------
 
+/** Hält die Wiedergabe an (Fehler egal, z. B. wenn schon pausiert). */
+export async function pause(): Promise<void> {
+  await sp('/me/player/pause', { method: 'PUT' }).catch(() => undefined);
+}
+
 /** Springt im laufenden Song an eine Stelle. */
 export async function seek(positionMs: number): Promise<boolean> {
   try {
