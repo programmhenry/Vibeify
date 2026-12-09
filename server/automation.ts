@@ -1,6 +1,7 @@
 // Läuft per Vercel Cron einmal am Tag: Tägliche Überraschung erneuern, am Monatsanfang die Monats-Playlist bauen.
 import { DAILY_LENGTH, MONTHLY_LENGTH } from '../src/engine/presets.js';
 import * as spotify from '../src/lib/spotify.js';
+import { scoutTrends } from '../src/lib/trends.js';
 import { dailySurprise, monthlyMix, monthName } from '../src/engine/auto.js';
 import type { EngineInput, Feedback, PickedTrack, SongDna, SuggestionHistory, Track } from '../src/engine/types.js';
 import { discover } from './ai.js';
@@ -128,9 +129,19 @@ export async function runForUser(userId: string, now = new Date()): Promise<stri
 
   if (needMonthly && short.length) {
     const favorites = short.slice(0, 25).map((t) => `${t.name} – ${t.artists[0]?.name ?? ''}`);
-    const found = await discover({ topArtists: [], genres: [], favorites }, 'mixed', 40, now).catch(() => ({ items: [] as { title: string; artist: string; why: string }[] }));
+    const found = await discover({ topArtists: [], genres: [], favorites }, 'similar', 25, now).catch(() => ({ items: [] as { title: string; artist: string; why: string }[] }));
     const liked = new Set(library.map((t) => t.id));
     const discoveries: PickedTrack[] = [];
+    // Echte Trends zuerst: TikTok-Trendlisten und Neuerscheinungen aus öffentlichen Spotify-Playlists.
+    const [tiktok, fresh] = await Promise.all([
+      scoutTrends('tiktok', { now }).catch(() => []),
+      scoutTrends('new', { now }).catch(() => []),
+    ]);
+    for (const h of [...tiktok.slice(0, 30), ...fresh.slice(0, 20)]) {
+      if (discoveries.length >= 25) break;
+      if (!liked.has(h.track.id) && !input.feedback.nope[h.track.id] && !discoveries.some((d) => d.track.id === h.track.id))
+        discoveries.push({ track: h.track, status: 'forgotten', score: 1, source: 'discovery', reason: h.why });
+    }
     for (const s of found.items.slice(0, 40)) {
       const t = await spotify.findTrack(s.title, s.artist).catch(() => null);
       if (t && !liked.has(t.id) && !input.feedback.nope[t.id] && !discoveries.some((d) => d.track.id === t.id))

@@ -5,6 +5,7 @@ import * as db from './db';
 import * as spotify from './spotify';
 import * as ai from './ai';
 import { makeCover } from './cover';
+import { scoutTrends, type TrendHit } from './trends';
 import { noSteps, tracker, type OnProgress, type StageDef, type Steps } from './progress';
 import { buildMix, mergeDiscoveries } from '../engine/mix';
 import { dailySurprise, extendPlaylist, monthName, monthlyMix, refreshPlaylist, topGenres, vibeFromTracks, type RefreshPlan } from '../engine/auto';
@@ -444,8 +445,8 @@ const discoveryRuns: Partial<Record<DiscoverMode, Promise<DiscoveryItem[]>>> = {
 
 /** Fortschritts-Schritte für eine Entdeckung (KI-Suche, dann Spotify-Abgleich). */
 export const DISCOVER_STAGES: StageDef[] = [
-  { id: 'ai', label: 'KI durchsucht Trends und Neuerscheinungen …', ms: 25_000 },
-  { id: 'resolve', label: 'Songs bei Spotify finden …', ms: 8_000 },
+  { id: 'ai', label: 'Trends und Neuerscheinungen sammeln …', ms: 8_000 },
+  { id: 'resolve', label: 'Songs bei Spotify finden …', ms: 6_000 },
 ];
 
 /** Echte Neuerscheinungen (letzte 90 Tage) der Lieblingskünstler, direkt von Spotify. */
@@ -489,7 +490,44 @@ async function releasesFromArtists(steps: Steps, max = 30): Promise<DiscoveryIte
   return out.sort((a, b) => (b.track.album.releaseDate ?? '').localeCompare(a.track.album.releaseDate ?? ''));
 }
 
-/** Neue Songs von Gemini (mit Google-Suche, sonst aus ihrem Musikwissen), über die Spotify-Suche aufgelöst. 3 Tage gecacht. */
+/**
+ * Trends aus öffentlichen Spotify-Playlists (TikTok-Listen, Release-Listen) plus Neues deiner Künstler.
+ * Künstler, die du schon magst, rutschen etwas nach oben.
+ */
+async function trendDiscoveries(mode: 'tiktok' | 'new' | 'mixed', steps: Steps): Promise<DiscoveryItem[]> {
+  const s = getState();
+  const liked = new Set(s.library.map((t) => t.id));
+  const nope = s.feedback.nope;
+  const known = new Set([...s.topArtistNames, ...s.library.flatMap((t) => t.artists.map((a) => a.name))].map((n) => n.toLowerCase()));
+  const now = new Date().toISOString();
+  const pick = (hits: TrendHit[], kind: DiscoveryItem['kind'], n: number): DiscoveryItem[] =>
+    hits
+      .filter((h) => !liked.has(h.track.id) && !nope[h.track.id])
+      .map((h) => ({ h, s: h.score + (h.track.artists.some((a) => known.has(a.name.toLowerCase())) ? 0.8 : 0) }))
+      .sort((a, b) => b.s - a.s)
+      .slice(0, n)
+      .map(({ h }) => ({ track: { ...h.track, addedAt: now }, why: h.why, kind }));
+  const onList = (label: string) => (d: number, t: number) => steps.count(d, t, `${label} … ${d} von ${t}`);
+  const unique = (items: DiscoveryItem[]) => {
+    const seen = new Set<string>();
+    return items.filter((d) => !seen.has(d.track.id) && seen.add(d.track.id));
+  };
+  if (mode === 'tiktok') return pick(await scoutTrends('tiktok', { onList: onList('TikTok-Trendlisten lesen') }), 'tiktok', 40);
+  if (mode === 'new') {
+    const [mine, hits] = await Promise.all([
+      releasesFromArtists(noSteps).catch(() => [] as DiscoveryItem[]),
+      scoutTrends('new', { onList: onList('Release-Listen lesen') }).catch(() => [] as TrendHit[]),
+    ]);
+    return unique([...mine.slice(0, 20), ...pick(hits, 'new', 25)]);
+  }
+  const [tiktok, mine] = await Promise.all([
+    scoutTrends('tiktok', { onList: onList('Trends sammeln') }).catch(() => [] as TrendHit[]),
+    releasesFromArtists(noSteps).catch(() => [] as DiscoveryItem[]),
+  ]);
+  return unique([...pick(tiktok, 'tiktok', 14), ...mine.slice(0, 8)]);
+}
+
+/** Neue Songs: Trendlisten und Neuerscheinungen von Spotify, ergänzt um KI-Tipps. 1 Tag gecacht. */
 export function discoveries(
   mode: DiscoverMode,
   force = false,
@@ -499,26 +537,27 @@ export function discoveries(
   count = 30,
 ): Promise<DiscoveryItem[]> {
   const cached = getState().discoveries[mode];
-  if (!force && !vibe && cached && Date.now() - cached.at < 3 * 86_400_000 && cached.items.length) return Promise.resolve(cached.items);
+  if (!force && !vibe && cached && Date.now() - cached.at < 86_400_000 && cached.items.length) return Promise.resolve(cached.items);
   const key = vibe ? undefined : mode;
   if (key && discoveryRuns[key]) return discoveryRuns[key]!;
   const run = (async () => {
     steps.step('ai');
-    // „Neu“: zuerst echte Neuerscheinungen von Spotify; die KI ergänzt nur, wenn es wenige sind.
+    // TikTok, Neu und „Für dich“: zuerst echte Trends von Spotify; die KI ergänzt.
     let fresh: DiscoveryItem[] = [];
-    if (mode === 'new' && !vibe) {
-      fresh = await releasesFromArtists(steps).catch(() => []);
-      if (fresh.length >= 12) {
-        const discoveriesState = { ...getState().discoveries, new: { at: Date.now(), items: fresh } };
+    if (!vibe && mode !== 'similar') {
+      fresh = await trendDiscoveries(mode, steps).catch(() => []);
+      if (mode !== 'mixed' && fresh.length >= 12) {
+        const discoveriesState = { ...getState().discoveries, [mode]: { at: Date.now(), items: fresh } };
         setState({ discoveries: discoveriesState });
         void persist('discoveries', discoveriesState);
         return fresh;
       }
-      steps.step('ai', 'KI ergänzt weitere neue Songs …');
+      steps.step('resolve', 'KI ergänzt weitere Tipps …');
     }
     let items: ai.Suggestion[];
     try {
-      ({ items } = await ai.discoverSongs(tasteOverride ?? taste(vibe), mode, count));
+      // Bei „Für dich“ liefern die Trends schon TikTok und Neues; die KI steuert ähnliche Künstler bei.
+      ({ items } = await ai.discoverSongs(tasteOverride ?? taste(vibe), mode === 'mixed' && fresh.length ? 'similar' : mode, mode === 'mixed' && fresh.length ? 15 : count));
     } catch (e) {
       // KI-Limit: lieber ältere Vorschläge zeigen als gar nichts.
       const nope = getState().feedback.nope;
@@ -527,7 +566,7 @@ export function discoveries(
       if (ai.isAiLimit(e) && !vibe && stale.length) return stale;
       throw e;
     }
-    steps.step('resolve');
+    if (!fresh.length) steps.step('resolve');
     const liked = new Set(getState().library.map((t) => t.id));
     const nope = getState().feedback.nope;
     const out: DiscoveryItem[] = [...fresh];

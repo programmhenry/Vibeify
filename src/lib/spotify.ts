@@ -215,6 +215,29 @@ export async function playlistTracks(id: string): Promise<Track[]> {
   return out;
 }
 
+export interface PublicPlaylist {
+  id: string;
+  name: string;
+  ownerId: string;
+  total: number;
+}
+
+/** Öffentliche Playlists über die Suche (Spotifys eigene Redaktions-Listen liefert die API Apps nicht). */
+export async function searchPlaylists(q: string, limit = 10): Promise<PublicPlaylist[]> {
+  const data = await sp(`/search?type=playlist&limit=${limit}&q=${encodeURIComponent(q)}`);
+  return ((data.playlists?.items ?? []) as any[])
+    .filter((p) => p?.id)
+    .map((p) => ({ id: p.id, name: p.name ?? '', ownerId: p.owner?.id ?? '', total: p.items?.total ?? p.tracks?.total ?? 0 }));
+}
+
+/** Erste Seite einer fremden Playlist: Songs mit dem Datum, an dem sie dort hinzugefügt wurden. */
+export async function playlistHead(id: string, limit = 100): Promise<{ track: Track; addedAt: string }[]> {
+  const data: any = await sp(`/playlists/${id}/items?limit=${limit}`);
+  return ((data.items ?? []) as any[])
+    .map((it) => ({ track: toTrack(it.item ?? it.track, it.added_at), addedAt: (it.added_at as string) ?? '' }))
+    .filter((x): x is { track: Track; addedAt: string } => !!x.track);
+}
+
 /** Rohinhalt für Backups: alle URIs plus Anzahl Einträge, die sich nicht wiederherstellen ließen (lokale Dateien, Podcasts). */
 export async function playlistSnapshot(id: string): Promise<{ uris: string[]; unsupported: number }> {
   const uris: string[] = [];

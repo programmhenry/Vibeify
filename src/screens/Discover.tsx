@@ -132,7 +132,7 @@ export function Discover() {
               {source === 'forgotten' ? (
                 <span className="relative text-sm font-semibold text-accent">Suche Vergessenes …</span>
               ) : (
-                <LoadingProgress p={progress} fallback="KI durchsucht Trends und Neuerscheinungen …" className="relative" />
+                <LoadingProgress p={progress} fallback="Trends und Neuerscheinungen sammeln …" className="relative" />
               )}
             </div>
           ) : error ? (
@@ -149,7 +149,7 @@ export function Discover() {
           ) : !top ? (
             <EmptyCard
               title="Alles durch."
-              text={source === 'forgotten' ? 'Wechsel oben die Quelle oder hol dir neue Vorschläge.' : 'Neue Vorschläge holen? Gemini sucht dann frisch.'}
+              text={source === 'forgotten' ? 'Wechsel oben die Quelle oder hol dir neue Vorschläge.' : 'Neue Vorschläge holen? Vibeify sammelt dann frisch.'}
               action={() => load(source, true)}
               actionLabel="Neue Vorschläge"
             />
