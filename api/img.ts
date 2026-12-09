@@ -124,12 +124,12 @@ function trimImage(value: unknown) {
 
 async function search(query: string, signal: AbortSignal): Promise<Response> {
   const url = new URL(SEARCH_URL);
-  url.search = new URLSearchParams({ q: query, page_size: '30', license_type: 'all-cc' }).toString();
+  url.search = new URLSearchParams({ q: query, page_size: '20', license_type: 'all-cc' }).toString();
   const response = await fetchUpstream(url, signal, 'application/json');
   const bytes = await readBody(response, SEARCH_BYTES, new HttpError(502, 'Die Bildsuche hat zu viele Daten geschickt.'));
   const data = JSON.parse(bytes.toString('utf8')) as { results?: unknown };
   if (!Array.isArray(data?.results)) throw new HttpError(502, 'Die Bildsuche hat ungültige Daten geschickt.');
-  return json(data.results.slice(0, 30).flatMap(trimImage));
+  return json(data.results.slice(0, 20).flatMap(trimImage));
 }
 
 async function image(value: string, signal: AbortSignal): Promise<Response> {

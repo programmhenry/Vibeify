@@ -58,11 +58,12 @@ export async function loadImage(url: string, signal?: AbortSignal): Promise<HTML
 
 export function vibeQuery(name: string): string {
   const title = name.trim();
-  if (/gym/i.test(title)) return 'gym dark moody';
-  if (/cruis|driv/i.test(title)) return 'night drive road';
-  if (/winter|dezember/i.test(title)) return 'winter night lights';
-  if (/\bsad\b|herz/i.test(title)) return 'rain window moody';
-  return title ? `${title} aesthetic` : 'aesthetic';
+  if (/gym/i.test(title)) return 'gym dark';
+  if (/cruis|driv/i.test(title)) return 'night drive';
+  if (/winter|dezember/i.test(title)) return 'winter lights';
+  if (/\bsad\b|herz/i.test(title)) return 'rain window';
+  // Openverse verknüpft Wörter mit UND – kurze Suchen liefern mehr Treffer.
+  return title || 'aesthetic';
 }
 
 export function wrapCoverTitle(title: string, maxWidth: number, measure: (text: string) => number): string[] {

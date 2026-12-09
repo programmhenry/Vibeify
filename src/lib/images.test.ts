@@ -3,14 +3,14 @@ import { vibeQuery, wrapCoverTitle } from './images';
 
 describe('vibeQuery', () => {
   it.each([
-    ['GYM Beats', 'gym dark moody'],
-    ['Cruising', 'night drive road'],
-    ['Night Drive', 'night drive road'],
-    ['Winter 2026', 'winter night lights'],
-    ['Dezember', 'winter night lights'],
-    ['Sad Songs', 'rain window moody'],
-    ['Herzklopfen', 'rain window moody'],
-    ['  Sonntag  ', 'Sonntag aesthetic'],
+    ['GYM Beats', 'gym dark'],
+    ['Cruising', 'night drive'],
+    ['Night Drive', 'night drive'],
+    ['Winter 2026', 'winter lights'],
+    ['Dezember', 'winter lights'],
+    ['Sad Songs', 'rain window'],
+    ['Herzklopfen', 'rain window'],
+    ['  Sonntag  ', 'Sonntag'],
     ['   ', 'aesthetic'],
   ])('prefills a search for %s', (name, query) => {
     expect(vibeQuery(name)).toBe(query);

@@ -10,13 +10,13 @@ const INSET = SIZE * 0.07;
 const FONT = 'Inter, -apple-system, sans-serif';
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
 const VIBES = [
-  ['Nachts', 'night dark moody'],
-  ['Neon', 'neon night lights'],
-  ['Sonnenuntergang', 'sunset golden hour'],
-  ['Regen', 'rain window moody'],
-  ['Natur', 'forest mountain landscape'],
-  ['Stadt', 'city lights street'],
-  ['Analog', '35mm film grain vintage'],
+  ['Nachts', 'dark night'],
+  ['Neon', 'neon'],
+  ['Sonnenuntergang', 'sunset golden'],
+  ['Regen', 'rain window'],
+  ['Natur', 'nature'],
+  ['Stadt', 'night city'],
+  ['Analog', 'film analog'],
 ] as const;
 
 type TitleStyle = 'bottom' | 'center' | 'none';
