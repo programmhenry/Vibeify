@@ -2,6 +2,7 @@
 import * as spotify from './spotify.js';
 import { scoutPlaylists } from './trends.js';
 import { buildMix } from '../engine/mix.js';
+import { fit } from '../engine/score.js';
 import { presetById } from '../engine/presets.js';
 import type { CoreDef } from '../engine/core.js';
 import type { EngineInput, Track } from '../engine/types.js';
@@ -19,8 +20,13 @@ export async function coreCandidates(
   if (!preset) throw new Error(`Unbekannte Vorlage: ${def.id}`);
   const intent = { ...preset.intent, length: def.length * 2, discoveryShare: 0 };
   // Nur Likes mit Song-DNA: ohne DNA weiß niemand, ob „What Do You Mean?“ ins Gym gehört.
+  // Streng: Der Viral-Bonus darf keinen Pop-Hit ins Gym heben – der Vibe allein muss passen.
+  const strict = { ...intent, bangerBias: false };
   const library = buildMix(ctx.input, intent)
-    .filter((p) => ctx.input.dna[p.track.id])
+    .filter((p) => {
+      const dna = ctx.input.dna[p.track.id];
+      return dna && fit(dna, strict) >= 0.5;
+    })
     .map((p) => p.track);
 
   // Alte eigene Playlists zum Thema: Songs, die in mehreren davon stehen, zuerst.
