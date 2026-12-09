@@ -6,9 +6,12 @@ import { play } from '../lib/spotify';
 import { buildCore, toast, useStore } from '../lib/store';
 import { Button, Card, Cover, SectionTitle } from './ui';
 
+const NONE = {} as Record<string, never>;
+
 /** Feste Playlists: einmal anlegen, Vibeify frischt sie jede Woche auf. */
 export function CorePlaylists() {
-  const core = useStore((s) => s.auto.core ?? {});
+  const stored = useStore((s) => s.auto.core);
+  const core = stored ?? NONE;
   const playlists = useStore((s) => s.playlists);
   const [busy, setBusy] = useState<string | null>(null);
 
