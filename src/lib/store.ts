@@ -542,7 +542,7 @@ async function trendDiscoveries(mode: 'tiktok' | 'new' | 'mixed', steps: Steps):
   return unique([...pick(tiktok, 'tiktok', 14), ...mine.slice(0, 8), ...similar]);
 }
 
-const CACHE_SINCE = Date.UTC(2026, 11, 9, 12);
+const CACHE_SINCE = Date.UTC(2026, 11, 9, 21);
 
 /** Ähnliches über Playlists, in denen deine Künstler stehen (keine erfundenen KI-Titel). */
 async function similarDiscoveries(seeds: string[], steps: Steps, n = 40): Promise<DiscoveryItem[]> {
