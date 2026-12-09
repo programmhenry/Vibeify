@@ -268,7 +268,7 @@ export function Discover() {
 
       <div className="mt-5 grid items-start gap-5 md:mt-6 md:gap-8 lg:grid-cols-[auto_1fr] [@media(max-height:820px)]:mt-4">
         {/* Karte passt sich der Bildschirmhöhe an: Am Handy stehen die Buttons darunter, am Desktop daneben. */}
-        <div className="relative mx-auto aspect-[3/4] w-[min(100%,420px,calc((100dvh-440px)*0.75))] min-w-[200px] lg:w-[min(420px,calc((100dvh-260px)*0.75))]">
+        <div className="relative mx-auto aspect-[3/4] w-[min(100%,420px,calc((100dvh-440px)*0.75))] min-w-[200px] lg:w-[min(420px,calc((100dvh-340px)*0.75))]">
           {loading ? (
             <div className="absolute inset-0 flex flex-col justify-end gap-3 overflow-hidden rounded-[28px] bg-white p-6 shadow-lift">
               <div className="skeleton absolute inset-x-0 top-0 h-[70%]" />
