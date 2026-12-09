@@ -40,3 +40,21 @@ describe('Trend-Scout', () => {
     expect(q.some((x) => x.includes('Dezember 2026'))).toBe(true);
   });
 });
+
+import { rankSimilar } from './trends.js';
+describe('Ähnliches über Playlists', () => {
+  it('bevorzugt Songs, die neben mehreren deiner Künstler stehen, ohne die Künstler selbst', () => {
+    const own = t('o', 'Rote Flaggen', 'Berq');
+    const a = t('a', 'Song A', 'Edwin Rosen');
+    const b = t('b', 'Song B', 'Someone');
+    const ranked = rankSimilar(
+      [
+        { name: 'l1', seed: 'Berq', items: [{ track: own, addedAt: '' }, { track: a, addedAt: '' }, { track: b, addedAt: '' }] },
+        { name: 'l2', seed: 'Bon Iver', items: [{ track: a, addedAt: '' }] },
+      ],
+      ['Berq', 'Bon Iver'],
+    );
+    expect(ranked.map((h) => h.track.id)).toEqual(['a', 'b']);
+    expect(ranked[0].lists).toBe(2);
+  });
+});

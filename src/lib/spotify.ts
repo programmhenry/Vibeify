@@ -58,10 +58,13 @@ export function toTrack(raw: any, addedAt?: string): Track | null {
       image: raw.album?.images?.[raw.album.images.length > 1 ? 1 : 0]?.url ?? raw.album?.images?.[0]?.url,
       imageLarge: raw.album?.images?.[0]?.url,
       releaseDate: raw.album?.release_date,
+      type: raw.album?.album_type,
+      artist: raw.album?.artists?.[0]?.name,
     },
     addedAt: addedAt ?? new Date(0).toISOString(),
     durationMs: raw.duration_ms ?? 0,
     isPlayable: raw.is_playable,
+    explicit: !!raw.explicit,
   };
 }
 

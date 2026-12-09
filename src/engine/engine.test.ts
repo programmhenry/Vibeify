@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildMix, mergeDiscoveries } from './mix.js';
 import { dailySurprise, extendPlaylist, monthName, monthlyMix, refreshPlaylist, vibeFromTracks } from './auto.js';
-import { findDuplicates, normalizeTitle, timeCapsules } from './cleanup.js';
+import { bestVersion, findDuplicates, normalizeTitle, songKey, timeCapsules } from './cleanup.js';
 import { classify, pulse } from './status.js';
 import { repetitionPenalty } from './score.js';
 import { presetById, presetForPlaylistName } from './presets.js';
@@ -219,7 +219,7 @@ describe('Aufräumen', () => {
       { ...base, id: '3', name: 'Komet', addedAt: '2023-01-01' },
     ]);
     expect(dups).toHaveLength(1);
-    expect(dups[0].keep.id).toBe('2');
+    expect(dups[0].keep.id).toBe('1'); // Regel: normale Version vor Remaster
   });
 
   it('fasst eigenständige Fassungen und gleichnamige Songs nicht zusammen', () => {
@@ -266,5 +266,24 @@ describe('Playlist erweitern', () => {
     expect(add.every((p) => !have.has(p.track.id))).toBe(true);
     const fits = add.filter((p) => inp.dna[p.track.id].energy <= 3 && inp.dna[p.track.id].mood === 'happy').length;
     expect(fits).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe('Duplikate nach Regel', () => {
+  const mk = (id: string, album: string, o: Partial<Track> & { type?: string; albumArtist?: string } = {}): Track => ({
+    id, uri: `spotify:track:${id}`, name: o.name ?? 'Rote Flaggen', artists: [{ id: 'b', name: 'Berq' }],
+    album: { name: album, type: o.type ?? 'album', artist: o.albumArtist ?? 'Berq' }, addedAt: o.addedAt ?? '2025-01-01T00:00:00Z', durationMs: 200_000, explicit: o.explicit ?? false,
+  });
+  it('normale Version statt Winter-Sampler, auch wenn der Sampler später geliked wurde', () => {
+    const orig = mk('o', 'Rote Flaggen', { type: 'single', addedAt: '2024-01-01T00:00:00Z' });
+    const winter = mk('w', 'Winterhits 2025', { type: 'compilation', albumArtist: 'Various Artists', addedAt: '2025-12-01T00:00:00Z' });
+    const gefuehle = mk('g', 'Wintergefühle 2024', { type: 'compilation', albumArtist: 'Various Artists' });
+    expect(bestVersion([winter, gefuehle, orig]).id).toBe('o');
+  });
+  it('explizit vor zensiert', () => {
+    expect(bestVersion([mk('c', 'Album'), mk('e', 'Album', { explicit: true })]).id).toBe('e');
+  });
+  it('songKey fasst Fassungen zusammen', () => {
+    expect(songKey(mk('a', 'x', { name: 'Rote Flaggen (Sped Up)' }))).toBe(songKey(mk('b', 'x', { name: 'Rote Flaggen - Radio Edit' })));
   });
 });

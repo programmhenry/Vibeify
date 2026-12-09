@@ -14,7 +14,8 @@ function songCount(count: number) {
 
 function versionLabel(track: Track) {
   const year = new Date(track.addedAt).getUTCFullYear();
-  return `${track.album.name || 'Unbekanntes Album'}${year > 1970 ? ` · geliked ${year}` : ''}`;
+  const sampler = track.album.type === 'compilation' ? ' · Sampler' : '';
+  return `${track.album.name || 'Unbekanntes Album'}${track.explicit ? ' · explizit' : ''}${sampler}${year > 1970 ? ` · geliked ${year}` : ''}`;
 }
 
 export function Cleanup() {
@@ -107,6 +108,10 @@ export function Cleanup() {
           <SectionTitle>Doppelte Songs</SectionTitle>
           {duplicates.length ? (
             <>
+              <p className="-mt-1 mb-3 max-w-2xl text-sm leading-relaxed text-muted">
+                Vibeify wählt automatisch: die normale Version vom Album oder der Single des Künstlers statt Sampler wie „Winterhits“, und immer die explizite statt der zensierten. Du musst nichts einzeln
+                durchgehen, ein Klick auf „Alle zusammenführen“ reicht. Wer will, ändert die Auswahl vorher.
+              </p>
               <ul id="cleanup-duplicates" className="divide-y divide-line">
                 {visibleGroups.map((group) => {
                   const keep = keptVersion(group);
@@ -154,7 +159,7 @@ export function Cleanup() {
               </ul>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Button variant="dark" busy={removing === 'duplicates'} disabled={removing !== null} onClick={() => void merge(duplicates, 'duplicates')}>
-                  {duplicates.length === 1 ? 'Zusammenführen' : `Alle ${fmt(duplicates.length)} zusammenführen`}
+                  {duplicates.length === 1 ? 'Zusammenführen' : `Alle ${fmt(duplicates.length)} nach Regel zusammenführen`}
                 </Button>
                 {duplicates.length > PREVIEW_LIMIT && (
                   <Button variant="ghost" aria-expanded={showAll} aria-controls="cleanup-duplicates" onClick={() => setShowAll((current) => !current)}>

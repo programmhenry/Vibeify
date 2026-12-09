@@ -5,10 +5,19 @@ export interface Track {
   uri: string;
   name: string;
   artists: { id: string; name: string }[];
-  album: { id?: string; name: string; image?: string; imageLarge?: string; releaseDate?: string };
+  album: {
+    id?: string;
+    name: string;
+    image?: string;
+    imageLarge?: string;
+    releaseDate?: string;
+    type?: string; // album | single | compilation
+    artist?: string; // Hauptkünstler des Albums („Various Artists“ bei Samplern)
+  };
   addedAt: string; // ISO, Like-Datum
   durationMs: number;
   isPlayable?: boolean;
+  explicit?: boolean;
 }
 
 export const GENRES = [

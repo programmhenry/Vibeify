@@ -5,7 +5,8 @@ import * as db from './db';
 import * as spotify from './spotify';
 import * as ai from './ai';
 import { makeCover } from './cover';
-import { scoutTrends, type TrendHit } from './trends';
+import { songKey } from '../engine/cleanup';
+import { scoutSimilar, scoutTrends, type TrendHit } from './trends';
 import { noSteps, tracker, type OnProgress, type StageDef, type Steps } from './progress';
 import { buildMix, mergeDiscoveries } from '../engine/mix';
 import { dailySurprise, extendPlaylist, monthName, monthlyMix, refreshPlaylist, topGenres, vibeFromTracks, type RefreshPlan } from '../engine/auto';
@@ -231,7 +232,8 @@ async function syncLibrary() {
   setState({ progress: { label: 'Lieblingssongs laden', done: first.tracks.length, total } });
 
   // Schneller Weg: nur neue Likes oben holen, solange die Gesamtzahl zusammenpasst.
-  if (known.size) {
+  // Ältere Speicherstände ohne Explicit-/Album-Infos einmal komplett neu laden (für das Aufräumen nach Regeln).
+  if (known.size && state.library.every((t) => t.explicit !== undefined)) {
     const fresh: Track[] = [];
     let page = first.tracks;
     let offset = 0;
@@ -520,11 +522,38 @@ async function trendDiscoveries(mode: 'tiktok' | 'new' | 'mixed', steps: Steps):
     ]);
     return unique([...mine.slice(0, 20), ...pick(hits, 'new', 25)]);
   }
-  const [tiktok, mine] = await Promise.all([
+  const [tiktok, mine, similar] = await Promise.all([
     scoutTrends('tiktok', { onList: onList('Trends sammeln') }).catch(() => [] as TrendHit[]),
     releasesFromArtists(noSteps).catch(() => [] as DiscoveryItem[]),
+    similarDiscoveries(s.topArtistNames, noSteps, 14).catch(() => [] as DiscoveryItem[]),
   ]);
-  return unique([...pick(tiktok, 'tiktok', 14), ...mine.slice(0, 8)]);
+  return unique([...pick(tiktok, 'tiktok', 14), ...mine.slice(0, 8), ...similar]);
+}
+
+const CACHE_SINCE = Date.UTC(2026, 11, 9, 12);
+
+/** Ähnliches über Playlists, in denen deine Künstler stehen (keine erfundenen KI-Titel). */
+async function similarDiscoveries(seeds: string[], steps: Steps, n = 40): Promise<DiscoveryItem[]> {
+  if (!seeds.length) return [];
+  const s = getState();
+  const liked = new Set(s.library.map((t) => t.id));
+  const likedKeys = new Set(s.library.map(songKey));
+  const known = new Set(s.library.flatMap((t) => t.artists.map((a) => a.name.toLowerCase())));
+  // Bei jedem Laden andere Ausgangs-Künstler, damit „Neue Vorschläge“ wirklich Neues bringt.
+  const shuffled = [...seeds.slice(0, 4), ...seeds.slice(4, 16).sort(() => Math.random() - 0.5)].slice(0, 8);
+  const hits = await scoutSimilar(shuffled, { known, onList: (d, t) => steps.count(d, t, `Playlists mit deinen Künstlern lesen … ${d} von ${t}`) });
+  const now = new Date().toISOString();
+  const perArtist = new Map<string, number>();
+  const out: DiscoveryItem[] = [];
+  for (const h of hits) {
+    if (out.length >= n) break;
+    if (liked.has(h.track.id) || likedKeys.has(songKey(h.track)) || s.feedback.nope[h.track.id]) continue;
+    const a = h.track.artists[0]?.name ?? '';
+    if ((perArtist.get(a) ?? 0) >= 2) continue; // Vielfalt: höchstens zwei Songs pro Künstler
+    perArtist.set(a, (perArtist.get(a) ?? 0) + 1);
+    out.push({ track: { ...h.track, addedAt: now }, why: `Oft zusammen mit ${h.seed}`, kind: 'similar' });
+  }
+  return out;
 }
 
 /** Neue Songs: Trendlisten und Neuerscheinungen von Spotify, ergänzt um KI-Tipps. 1 Tag gecacht. */
@@ -537,16 +566,31 @@ export function discoveries(
   count = 30,
 ): Promise<DiscoveryItem[]> {
   const cached = getState().discoveries[mode];
-  if (!force && !vibe && cached && Date.now() - cached.at < 86_400_000 && cached.items.length) return Promise.resolve(cached.items);
-  const key = vibe ? undefined : mode;
+  // Vorschläge aus der Zeit vor den Spotify-Playlists (erfundene KI-Titel) nicht mehr zeigen.
+  const usable = cached && cached.at > CACHE_SINCE && Date.now() - cached.at < 86_400_000 && cached.items.length;
+  if (!force && !vibe && !tasteOverride && usable) return Promise.resolve(cached.items);
+  // Eigener Geschmack (z. B. aus Swipe-Funden) oder Playlist-Vibe: nicht im allgemeinen Cache ablegen.
+  const key = vibe || tasteOverride ? undefined : mode;
   if (key && discoveryRuns[key]) return discoveryRuns[key]!;
   const run = (async () => {
     steps.step('ai');
     // TikTok, Neu und „Für dich“: zuerst echte Trends von Spotify; die KI ergänzt.
     let fresh: DiscoveryItem[] = [];
-    if (!vibe && mode !== 'similar') {
+    if (mode === 'similar') {
+      const seeds = (tasteOverride ?? taste(vibe)).topArtists;
+      fresh = await similarDiscoveries(seeds, steps, vibe ? 30 : 40).catch(() => []);
+      if (!vibe && fresh.length >= 12) {
+        if (key) {
+          const discoveriesState = { ...getState().discoveries, [key]: { at: Date.now(), items: fresh } };
+          setState({ discoveries: discoveriesState });
+          void persist('discoveries', discoveriesState);
+        }
+        return fresh;
+      }
+      if (fresh.length) steps.step('resolve', 'KI ergänzt weitere Tipps …');
+    } else if (!vibe) {
       fresh = await trendDiscoveries(mode, steps).catch(() => []);
-      if (mode !== 'mixed' && fresh.length >= 12) {
+      if (fresh.length >= 12) {
         const discoveriesState = { ...getState().discoveries, [mode]: { at: Date.now(), items: fresh } };
         setState({ discoveries: discoveriesState });
         void persist('discoveries', discoveriesState);
@@ -636,11 +680,26 @@ export async function generateMix(opts: {
   let picks = library;
   if (intent.discoveryShare > 0) {
     const mode: DiscoverMode = intent.onlyViral ? 'tiktok' : 'mixed';
-    const custom = preset ? undefined : `${intent.name}: ${intent.description}`;
+    // Mixe mit Genre/Stimmung (Deutschrap, Phonk, Winterabend …): Neues rund um die Künstler im Mix statt allgemeiner Trends.
+    const themed = !intent.onlyViral && (!preset || intent.genres.length > 0 || intent.moods.length > 0);
+    const custom = themed ? `${intent.name}: ${intent.description}` : undefined;
+    const counts = new Map<string, number>();
+    for (const p of library) if (p.track.artists[0]) counts.set(p.track.artists[0].name, (counts.get(p.track.artists[0].name) ?? 0) + 1);
+    const mixTaste: ai.Taste | undefined = themed
+      ? {
+          topArtists: [...counts].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([n]) => n),
+          genres: intent.genres,
+          favorites: library.slice(0, 25).map((p) => label(p.track)),
+          vibe: custom,
+        }
+      : undefined;
     // Gemini-Suche kann dauern: nach 40 s ohne Entdeckungen weiter, die Suche füllt dann im Hintergrund den Cache.
     const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 40_000));
     const want = Math.min(40, Math.max(20, Math.ceil(intent.length * intent.discoveryShare * 1.5)));
-    const found = await Promise.race([discoveries(mode, false, custom, undefined, steps, want).catch(() => [] as []), timeout]);
+    const found = await Promise.race([
+      (themed ? discoveries('similar', false, custom, mixTaste, steps, want) : discoveries(mode, false, undefined, undefined, steps, want)).catch(() => [] as []),
+      timeout,
+    ]);
     const need = intent.length - library.length;
     const disc = asPicks(found.filter((d) => !opts.exclude?.has(d.track.id))).sort(() => Math.random() - 0.5).slice(0, need);
     picks = mergeDiscoveries(library, disc, intent.length);
@@ -1018,17 +1077,20 @@ export async function planExtend(h: PlaylistHealth, count = 20, opts: { exclude?
     };
 
     // Großzügig sammeln, die KI siebt danach streng aus.
-    const libPool = extendPlaylist(engineInput(), h.tracks, intent, Math.min(60, Math.round(count * 2))).filter((p) => !blocked(p.track));
+    // Jede Fassung zählt als derselbe Song: kein „Sped Up“, Remix oder Sampler-Version von etwas, das schon drin ist.
+    const versions = new Set(h.tracks.map(songKey));
+    const libPool = extendPlaylist(engineInput(), h.tracks, intent, Math.min(60, Math.round(count * 2))).filter(
+      (p) => !blocked(p.track) && !versions.has(songKey(p.track)),
+    );
     const timeout = new Promise<[]>((resolve) => setTimeout(() => resolve([]), 45_000));
     const found = await Promise.race([
       discoveries('similar', true, vibe, playlistTaste, steps, Math.min(40, Math.max(20, count))).catch(() => [] as []),
       timeout,
     ]);
-    const names = new Set(h.tracks.map((t) => `${t.name}|${t.artists[0]?.name}`.toLowerCase()));
-    const discPool = asPicks(
-      found.filter((d) => !inPlaylist.has(d.track.id) && !names.has(`${d.track.name}|${d.track.artists[0]?.name}`.toLowerCase()) && !blocked(d.track)),
-    );
-    const pool = [...libPool, ...discPool].slice(0, 90);
+    const discPool = asPicks(found.filter((d) => !inPlaylist.has(d.track.id) && !versions.has(songKey(d.track)) && !blocked(d.track)));
+    // Auch untereinander keine zwei Fassungen desselben Songs.
+    const poolKeys = new Set<string>();
+    const pool = [...libPool, ...discPool].filter((p) => !poolKeys.has(songKey(p.track)) && !!poolKeys.add(songKey(p.track))).slice(0, 90);
     if (!pool.length) return { intent, add: [], checked: false, candidates: 0 };
 
     steps.step('check');

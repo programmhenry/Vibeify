@@ -15,10 +15,47 @@ export function normalizeTitle(name: string): string {
   return s.replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** Grober Song-Schlüssel: jede Fassung (Remix, Sped Up, Edit, feat.) zählt als derselbe Song. */
+export function songKey(t: Pick<Track, 'name' | 'artists'>): string {
+  const title = t.name
+    .toLowerCase()
+    .replace(/\s*[([][^)\]]*[)\]]/g, '')
+    .replace(/\s+-\s+.*$/g, '')
+    .replace(/[^\p{L}\p{N} ]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${title || t.name.toLowerCase()}|${(t.artists[0]?.name ?? '').toLowerCase()}`;
+}
+
+// Sampler und Saison-Alben („Winterhits“, „Wintergefühle 2024“, „Best of …“): nicht die normale Version.
+const SAMPLER = /\b(hits?|charts?|gef(ü|ue)hle|winter|sommer|summer|christmas|xmas|weihnacht\w*|party|best of|greatest|collection|compilation|sampler|bravo|kuschel\w*|playlist|mixtape vol|top \d+|\d{4} (hits|songs))\b/i;
+const ODD_VERSION = /\b(radio|edit|clean|version|remaster(ed)?|single|mono|re-?recorded|sped|slowed|live|acoustic|remix)\b/i;
+
+/** Wie „normal“ eine Fassung ist: Originalalbum/Single des Künstlers, explizit, ohne Zusätze. Höher = besser. */
+export function versionScore(t: Track): number {
+  let s = 0;
+  if (t.isPlayable === false) s -= 100;
+  if (t.explicit) s += 20; // explizit vor zensiert, immer
+  const albumArtist = t.album.artist?.toLowerCase();
+  const ownAlbum = !!albumArtist && t.artists.some((a) => a.name.toLowerCase() === albumArtist);
+  if (t.album.type === 'compilation') s -= 12;
+  if (SAMPLER.test(t.album.name)) s -= ownAlbum ? 3 : 10; // eigenes Album „Winter“ ist okay, „Winterhits“ nicht
+  if (albumArtist && /various|verschiedene|diverse/.test(albumArtist)) s -= 10;
+  else if (ownAlbum) s += 4;
+  const extra = t.name.match(/[([][^)\]]*[)\]]|\s-\s.*$/g)?.join(' ') ?? '';
+  if (ODD_VERSION.test(extra)) s -= 3;
+  return s;
+}
+
+/** Die Version, die bleiben soll: beste Fassung, bei Gleichstand die zuletzt gelikte. */
+export function bestVersion(tracks: Track[]): Track {
+  return [...tracks].sort((a, b) => versionScore(b) - versionScore(a) || Date.parse(b.addedAt) - Date.parse(a.addedAt))[0];
+}
+
 export interface DuplicateGroup {
   key: string;
   tracks: Track[];
-  keep: Track; // Vorschlag: die zuletzt gelikte Version
+  keep: Track; // Vorschlag nach Regel: normale Version, explizit vor clean
 }
 
 export function findDuplicates(library: Track[]): DuplicateGroup[] {
@@ -38,8 +75,7 @@ export function findDuplicates(library: Track[]): DuplicateGroup[] {
     const flush = () => {
       if (cluster.length > 1) {
         const sorted = [...cluster].sort((a, b) => Date.parse(b.addedAt) - Date.parse(a.addedAt));
-        const keep = sorted.find((t) => t.isPlayable !== false) ?? sorted[0];
-        out.push({ key: `${key}|${Math.round(sorted[0].durationMs / 1000)}`, tracks: sorted, keep });
+        out.push({ key: `${key}|${Math.round(sorted[0].durationMs / 1000)}`, tracks: sorted, keep: bestVersion(sorted) });
       }
       cluster = [];
     };

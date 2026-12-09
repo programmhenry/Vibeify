@@ -107,3 +107,71 @@ export async function scoutTrends(
   );
   return rankTrends(read, kind, now.getTime());
 }
+
+export interface SimilarHit {
+  track: Track;
+  score: number;
+  lists: number;
+  seed: string;
+}
+
+/**
+ * „Leute, die X hören, hören auch …“: Songs, die in mehreren öffentlichen Playlists
+ * neben deinen Künstlern stehen. Songs der Ausgangs-Künstler selbst zählen nicht.
+ */
+export function rankSimilar(lists: (TrendList & { seed: string })[], seeds: string[], known = new Set<string>()): SimilarHit[] {
+  const seedSet = new Set(seeds.map((s) => s.toLowerCase()));
+  const byKey = new Map<string, { track: Track; score: number; lists: Set<string>; seeds: Map<string, number> }>();
+  for (const list of lists) {
+    list.items.forEach(({ track }, pos) => {
+      if (track.artists.some((a) => seedSet.has(a.name.toLowerCase()))) return;
+      const k = key(track);
+      const e = byKey.get(k) ?? { track, score: 0, lists: new Set<string>(), seeds: new Map<string, number>() };
+      if (e.lists.has(list.name)) return;
+      e.lists.add(list.name);
+      e.seeds.set(list.seed, (e.seeds.get(list.seed) ?? 0) + 1);
+      e.score += 1 + Math.max(0, 0.3 - pos / 300);
+      byKey.set(k, e);
+    });
+  }
+  return [...byKey.values()]
+    .map((e) => {
+      const fresh = !e.track.artists.some((a) => known.has(a.name.toLowerCase()));
+      // Mehrere verschiedene Ausgangs-Künstler = passt wirklich zu deinem Geschmack, nicht nur zu einem.
+      const score = e.score + (e.seeds.size - 1) * 0.8 + (fresh ? 0.6 : 0);
+      const seed = [...e.seeds].sort((a, b) => b[1] - a[1])[0][0];
+      return { track: e.track, score, lists: e.lists.size, seed };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
+/** Sucht Playlists rund um die Ausgangs-Künstler und bewertet, was dort gemeinsam auftaucht. */
+export async function scoutSimilar(
+  seeds: string[],
+  opts: { known?: Set<string>; maxLists?: number; onList?: (done: number, total: number) => void } = {},
+): Promise<SimilarHit[]> {
+  const pickSeeds = seeds.slice(0, 8);
+  const found = await Promise.all(pickSeeds.map((s) => spotify.searchPlaylists(s, 5).catch(() => [] as spotify.PublicPlaylist[])));
+  const seen = new Set<string>();
+  const picked: (spotify.PublicPlaylist & { seed: string })[] = [];
+  found.forEach((results, i) => {
+    let taken = 0;
+    for (const p of results) {
+      if (taken >= 2 || seen.has(p.id) || p.ownerId === 'spotify' || p.total < 20) continue;
+      seen.add(p.id);
+      picked.push({ ...p, seed: pickSeeds[i] });
+      taken++;
+    }
+  });
+  const lists = picked.slice(0, opts.maxLists ?? 14);
+  const read: (TrendList & { seed: string })[] = [];
+  let done = 0;
+  await Promise.all(
+    lists.map(async (p) => {
+      const items = await spotify.playlistHead(p.id, 100).catch(() => []);
+      if (items.length) read.push({ name: p.id, seed: p.seed, items });
+      opts.onList?.(++done, lists.length);
+    }),
+  );
+  return rankSimilar(read, pickSeeds, opts.known);
+}

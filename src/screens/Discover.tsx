@@ -4,12 +4,13 @@ import { FastForward, Flame, Heart, Play, RotateCcw, X } from 'lucide-react';
 import { dailySurprise } from '../engine/auto';
 import type { Track } from '../engine/types';
 import { NO_DEVICE, previewTrack, usePreviewId } from '../lib/preview';
-import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, markNope, saveMix, toast, toggleBanger, type DiscoverMode } from '../lib/store';
+import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, markNope, toast, toggleBanger, type DiscoverMode } from '../lib/store';
 import { isAiLimit } from '../lib/ai';
 import { tracker, type ProgressInfo } from '../lib/progress';
+import { SwipePlaylist } from '../components/SwipePlaylist';
 import { Button, LoadingProgress, Segmented, Toggle, cx } from '../components/ui';
 
-type Source = DiscoverMode | 'forgotten';
+type Source = DiscoverMode | 'forgotten' | 'more';
 interface Card {
   track: Track;
   why: string;
@@ -39,6 +40,7 @@ export function Discover() {
   const [done, setDone] = useState<{ card: Card; verdict: Verdict }[]>([]);
   const [autoplay, setAutoplay] = useState(false);
 
+  const keptRef = useRef<Track[]>([]);
   const load = useCallback(async (src: Source, force = false) => {
     setLoading(true);
     setError(null);
@@ -55,7 +57,11 @@ export function Discover() {
           })),
         );
       } else {
-        const items = await discoveries(src, force, undefined, undefined, steps);
+        // „Mehr davon“: Ähnliches rund um die Künstler deiner bisherigen Funde.
+        const items =
+          src === 'more'
+            ? await discoveries('similar', true, undefined, keptTaste(keptRef.current), steps)
+            : await discoveries(src, force, undefined, undefined, steps);
         const nope = getState().feedback.nope;
         setCards(
           items
@@ -146,6 +152,7 @@ export function Discover() {
   }, []);
 
   const kept = useMemo(() => done.filter((d) => d.verdict !== 'nope').map((d) => d.card.track), [done]);
+  keptRef.current = kept;
 
   return (
     <div className="mx-auto max-w-[1160px] px-5 pt-6 md:px-10 md:pt-12 [@media(max-height:820px)]:md:pt-6">
@@ -170,6 +177,7 @@ export function Discover() {
             { value: 'new', label: 'Neu' },
             { value: 'similar', label: 'Ähnlich' },
             { value: 'forgotten', label: 'Vergessene Likes' },
+            ...(kept.length >= 3 || source === 'more' ? [{ value: 'more' as const, label: 'Mehr wie Funde' }] : []),
           ]}
         />
       </div>
@@ -264,78 +272,17 @@ export function Discover() {
             </p>
           </div>
 
-          <div className="rounded-3xl bg-white p-6 shadow-card">
-            <div className="flex items-baseline justify-between gap-3">
-              <h2 className="tight-2 text-xl font-bold">Behalten</h2>
-              <span className="text-sm text-muted">{kept.length} Songs</span>
-            </div>
-            {kept.length ? (
-              <>
-                <ul className="mt-3 flex max-h-[300px] flex-col gap-1 overflow-y-auto">
-                  {kept.map((t) => (
-                    <li key={t.id} className="flex items-center gap-3 py-1.5">
-                      <img src={t.album.image} alt="" className="size-10 rounded-md object-cover" />
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold">{t.name}</div>
-                        <div className="truncate text-[13px] text-muted">{t.artists.map((a) => a.name).join(', ')}</div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-                <Button
-                  variant="dark"
-                  className="mt-4 w-full"
-                  onClick={async () => {
-                    const name = `Funde ${new Date().toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}`;
-                    try {
-                      const saved = await saveMix({
-                        key: 'finds',
-                        intent: {
-                          name,
-                          description: 'Beim Swipen in Vibeify gefunden.',
-                          energy: [1, 5],
-                          genres: [],
-                          scenes: [],
-                          moods: [],
-                          loopShare: 0,
-                          discoveryShare: 0,
-                          length: kept.length,
-                          curve: 'flat',
-                        },
-                        picks: kept.map((t) => ({
-                          track: t,
-                          status: 'forgotten',
-                          score: 1,
-                          source: 'discovery',
-                        })),
-                        palette: {
-                          bg: '#1FA971',
-                          dot: '#4FD39B',
-                          ink: '#FFFFFF',
-                        },
-                        cover: name,
-                      });
-                      toast(`„${name}“ ist in deinem Spotify.`, {
-                        href: saved.url,
-                      });
-                    } catch (e) {
-                      toast((e as Error).message, { tone: 'error' });
-                    }
-                  }}
-                >
-                  Als Playlist speichern
-                </Button>
-              </>
-            ) : (
-              <p className="mt-2 text-sm leading-relaxed text-muted">
-                Neue Songs, die du behältst, landen direkt in deinen Likes. Bei vergessenen Likes merkt sich Vibeify nur, was Banger ist und was weg kann.
-              </p>
-            )}
-          </div>
+          <SwipePlaylist kept={kept} />
         </div>
       </div>
     </div>
   );
+}
+
+/** Geschmack aus den bisherigen Funden: deren Künstler als Ausgangspunkt. */
+function keptTaste(kept: Track[]) {
+  const artists = [...new Set(kept.flatMap((t) => t.artists.slice(0, 1).map((a) => a.name)))];
+  return { topArtists: artists.slice(0, 12), genres: [], favorites: kept.slice(0, 25).map((t) => `${t.name} – ${t.artists[0]?.name ?? ''}`) };
 }
 
 const exitTo = (v: Verdict) => ({
