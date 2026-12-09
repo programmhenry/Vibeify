@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion';
-import { FastForward, Flame, Heart, Play, RotateCcw, X } from 'lucide-react';
+import { FastForward, Flame, Heart, ListPlus, Play, RotateCcw, X } from 'lucide-react';
 import { dailySurprise } from '../engine/auto';
 import type { Track } from '../engine/types';
 import { NO_DEVICE, previewTrack, usePreviewId } from '../lib/preview';
@@ -8,6 +8,9 @@ import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, m
 import { isAiLimit } from '../lib/ai';
 import { tracker, type ProgressInfo } from '../lib/progress';
 import { SwipePlaylist } from '../components/SwipePlaylist';
+import { PlaylistPicker, rememberTarget, useOwnPlaylists, type Target } from '../components/PlaylistPicker';
+import { songKey } from '../engine/cleanup';
+import { appendItems, playlistTracks } from '../lib/spotify';
 import { Button, LoadingProgress, Segmented, Toggle, cx } from '../components/ui';
 
 type Source = DiscoverMode | 'forgotten' | 'more';
@@ -16,7 +19,7 @@ interface Card {
   why: string;
   kind: 'tiktok' | 'new' | 'similar' | 'forgotten';
 }
-type Verdict = 'nope' | 'like' | 'banger';
+type Verdict = 'nope' | 'like' | 'banger' | 'moved';
 
 const KIND_LABEL: Record<Card['kind'], string> = {
   tiktok: 'TikTok-Trend',
@@ -37,7 +40,7 @@ export function Discover() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ text: string; limit: boolean } | null>(null);
   const [progress, setProgress] = useState<ProgressInfo | null>(null);
-  const [done, setDone] = useState<{ card: Card; verdict: Verdict }[]>([]);
+  const [done, setDone] = useState<{ card: Card; verdict: Verdict; target?: string }[]>([]);
   const [autoplay, setAutoplay] = useState(false);
 
   const keptRef = useRef<Track[]>([]);
@@ -116,9 +119,41 @@ export function Discover() {
     }
   };
 
+  // „In Playlist“: Song landet in einer beliebigen eigenen Playlist (nicht in der Swipe-Playlist) und in den Likes.
+  const [picker, setPicker] = useState(false);
+  const own = useOwnPlaylists();
+  const quick = own.slice(0, 3);
+  const contents = useRef(new Map<string, Promise<Set<string>>>());
+  const moveTo = async (t: Target) => {
+    setPicker(false);
+    const card = top;
+    if (!card) return;
+    rememberTarget(t.id);
+    // Steckt eine Fassung des Songs schon drin, nicht doppelt hinzufügen.
+    if (!contents.current.has(t.id)) contents.current.set(t.id, playlistTracks(t.id).then((ts) => new Set(ts.map(songKey))).catch(() => new Set<string>()));
+    const inside = await contents.current.get(t.id)!;
+    const k = songKey(card.track);
+    setLastVerdict('moved');
+    setCards((c) => c.filter((x) => x.track.id !== card.track.id));
+    setDone((d) => [{ card, verdict: 'moved', target: t.name }, ...d]);
+    markGuide({ swiped: (getState().auto.guide?.swiped ?? 0) + 1 });
+    try {
+      if (inside.has(k)) toast(`„${card.track.name}“ ist schon in „${t.name}“.`);
+      else {
+        await appendItems(t.id, [card.track.uri]);
+        inside.add(k);
+        toast(`In „${t.name}“ gelegt.`);
+      }
+      if (card.kind !== 'forgotten') await like([card.track]);
+    } catch (e) {
+      toast((e as Error).message, { tone: 'error' });
+    }
+  };
+
   const undo = () => {
     const [last, ...rest] = done;
     if (!last) return;
+    if (last.verdict === 'moved') toast(`Der Song bleibt in „${last.target}“, dort bei Bedarf in Spotify entfernen.`);
     setDone(rest);
     setCards((c) => [last.card, ...c]);
     if (last.verdict === 'nope') markNope(last.card.track.id, false);
@@ -126,8 +161,8 @@ export function Discover() {
   };
 
   // Tastatur: ← weg, → behalten, ↑ Banger, ↓/Leertaste anspielen (nochmal = 15 s weiter), ⌫ rückgängig.
-  const keys = useRef({ decide, undo, preview, top });
-  keys.current = { decide, undo, preview, top };
+  const keys = useRef({ decide, undo, preview, top, openPicker: () => setPicker(true) });
+  keys.current = { decide, undo, preview, top, openPicker: () => top && setPicker(true) };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -140,6 +175,8 @@ export function Discover() {
         ArrowDown: () => void k.preview(k.top, e.shiftKey ? -1 : 1),
         ' ': () => void k.preview(k.top, e.shiftKey ? -1 : 1),
         Backspace: () => k.undo(),
+        p: () => k.openPicker(),
+        P: () => k.openPicker(),
       };
       const fn = map[e.key];
       if (!fn) return;
@@ -151,7 +188,8 @@ export function Discover() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const kept = useMemo(() => done.filter((d) => d.verdict !== 'nope').map((d) => d.card.track), [done]);
+  // In die Swipe-Playlist kommt nur, was nicht in eine andere Playlist verschoben wurde.
+  const kept = useMemo(() => done.filter((d) => d.verdict === 'like' || d.verdict === 'banger').map((d) => d.card.track), [done]);
   keptRef.current = kept;
 
   return (
@@ -245,10 +283,34 @@ export function Discover() {
             <RoundButton label="Behalten" hint="→" onClick={() => decide('like')} disabled={!top} className="text-[#1FA971]">
               <Heart className="size-7" fill="currentColor" />
             </RoundButton>
+            <RoundButton label="In Playlist" hint="P" onClick={() => setPicker(true)} disabled={!top} small className="text-ink">
+              <ListPlus className="size-5" />
+            </RoundButton>
             <RoundButton label="Rückgängig" hint="⌫" onClick={undo} disabled={!done.length} small className="text-muted">
               <RotateCcw className="size-5" />
             </RoundButton>
           </div>
+          {quick.length > 0 && (
+            <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 lg:justify-start">
+              <span className="text-[13px] text-muted">Schnell in:</span>
+              {quick.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  disabled={!top}
+                  onClick={() => void moveTo(t)}
+                  className="max-w-[180px] truncate rounded-full bg-white px-3 py-1.5 text-[13px] font-semibold shadow-card transition hover:bg-accent-soft disabled:opacity-40"
+                >
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          )}
+          {picker && (
+            <div className="relative">
+              <PlaylistPicker onPick={(t) => void moveTo(t)} onClose={() => setPicker(false)} />
+            </div>
+          )}
 
           <div className="grid gap-2 rounded-3xl bg-white p-5 text-sm leading-relaxed shadow-card sm:grid-cols-2">
             <p className="flex gap-2.5">
@@ -267,7 +329,7 @@ export function Discover() {
               <Play className="mt-0.5 size-4 shrink-0 text-accent" fill="currentColor" />
               <span className="text-muted">
                 Anspielen startet ungefähr am Refrain. Nochmal drücken springt 15 s weiter, Vibeify merkt sich, wann es bei dir losgehen soll.
-                <span className="hidden [@media(hover:hover)]:inline"> Tastatur: ← weg, → behalten, ↑ Banger, ↓ anspielen, ⌫ zurück.</span>
+                <span className="hidden [@media(hover:hover)]:inline"> Tastatur: ← weg, → behalten, ↑ Banger, ↓ anspielen, P in eine andere Playlist, ⌫ zurück.</span>
               </span>
             </p>
           </div>
@@ -286,7 +348,7 @@ function keptTaste(kept: Track[]) {
 }
 
 const exitTo = (v: Verdict) => ({
-  x: v === 'nope' ? -520 : v === 'like' ? 520 : 0,
+  x: v === 'nope' ? -520 : v === 'like' || v === 'moved' ? 520 : 0,
   y: v === 'banger' ? -560 : 0,
   opacity: 0,
   transition: { duration: 0.28 },
