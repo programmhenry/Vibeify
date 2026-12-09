@@ -3,6 +3,8 @@ import { DAILY_LENGTH, MONTHLY_LENGTH } from '../src/engine/presets.js';
 import * as spotify from '../src/lib/spotify.js';
 import { scoutTrends } from '../src/lib/trends.js';
 import { dailySurprise, monthlyMix, monthName } from '../src/engine/auto.js';
+import { composeCore, coreById, coreDue } from '../src/engine/core.js';
+import { coreCandidates } from '../src/lib/corebuild.js';
 import type { EngineInput, Feedback, PickedTrack, SongDna, SuggestionHistory, Track } from '../src/engine/types.js';
 import { discover } from './ai.js';
 import { getJson, keys, kv, setJson } from './kv.js';
@@ -19,7 +21,12 @@ export interface SyncedState {
   feedback?: Feedback;
   history?: SuggestionHistory;
   dailySeen?: string[];
-  auto?: { dailyPlaylistId?: string; dailyDate?: string; monthly?: Record<string, { id: string; url?: string }> };
+  auto?: {
+    dailyPlaylistId?: string;
+    dailyDate?: string;
+    monthly?: Record<string, { id: string; url?: string }>;
+    core?: Record<string, { id: string; url: string; name: string; updated: string; written: string[] }>;
+  };
   updatedAt?: number;
 }
 
@@ -84,7 +91,8 @@ export async function runForUser(userId: string, now = new Date()): Promise<stri
   const month = berlinMonthKey(now);
   const needDaily = auto.dailyDate !== today;
   const needMonthly = !auto.monthly[month];
-  if (!needDaily && !needMonthly) return 'nichts zu tun';
+  const dueCore = Object.entries(auto.core ?? {}).filter(([, c]) => c.updated && coreDue(c.updated, today));
+  if (!needDaily && !needMonthly && !dueCore.length) return 'nichts zu tun';
 
   const me = await spotify.getMe();
   const [library, short, medium, long, recent] = await Promise.all([
@@ -155,6 +163,30 @@ export async function runForUser(userId: string, now = new Date()): Promise<stri
       await spotify.replaceItems(id, tracks.map((p) => p.track.uri));
       remember(history, tracks.filter((p) => p.source === 'library').map((p) => p.track.id), now.getTime());
       done.push(`${monthName(now)} (${tracks.length})`);
+    }
+  }
+
+  // Feste Playlists: jede Woche auffrischen. Selbst Hinzugefügtes und Flammen bleiben.
+  if (dueCore.length) {
+    const playlists = await spotify.myPlaylists();
+    for (const [coreId, entry] of dueCore) {
+      const def = coreById(coreId);
+      if (!def) continue;
+      try {
+        if (!playlists.some((p) => p.id === entry.id)) {
+          delete auto.core[coreId]; // in Spotify gelöscht: nicht neu anlegen
+          continue;
+        }
+        const cand = await coreCandidates(def, { input, meId: me.id, exclude: new Set(Object.values(auto.core).map((c) => c.id)), now, playlists });
+        const current = await spotify.playlistTracks(entry.id);
+        const { tracks, written } = composeCore({ length: def.length, ...cand, current, written: entry.written, bangers: input.feedback.bangers, nope: input.feedback.nope });
+        if (tracks.length < 10) continue;
+        await spotify.replaceItems(entry.id, tracks.map((t) => t.uri));
+        auto.core[coreId] = { ...entry, updated: today, written };
+        done.push(`${entry.name} aufgefrischt`);
+      } catch (e) {
+        done.push(`${entry.name}: ${(e as Error).message}`);
+      }
     }
   }
 

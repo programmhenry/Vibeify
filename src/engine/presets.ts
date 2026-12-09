@@ -157,6 +157,30 @@ export const PRESETS: Preset[] = [
     palette: { bg: '#00B3A4', dot: '#4FD8CC', ink: '#FFFFFF' },
     intent: { ...base, name: 'Neu für dich', description: 'Trends, Neuerscheinungen und Künstler wie deine – nur wenig Bekanntes.', loopShare: 0, discoveryShare: 0.7, length: 50, curve: 'flat' },
   },
+  {
+    id: 'cruising',
+    title: 'Cruising',
+    cover: 'Cruising',
+    blurb: 'Sonne, offene Straße, entspannt nach vorn.',
+    palette: { bg: '#FF8A3D', dot: '#FFB37D', ink: '#FFFFFF' },
+    intent: { ...base, name: 'Cruising', description: 'Entspannt fahren mit gutem Flow – nicht zu hart, nicht zu ruhig.', energy: [2, 4], scenes: ['car'], moods: ['confident', 'happy', 'dreamy', 'chill'], length: 60, curve: 'flat' },
+  },
+  {
+    id: 'motivation',
+    title: 'Motivation',
+    cover: 'I made it',
+    blurb: 'Main-Character-Moment, Kopf hoch.',
+    palette: { bg: '#C9A227', dot: '#E5C65A', ink: '#1A1400' },
+    intent: { ...base, name: 'Motivation', description: 'Songs für den „I made it“-Moment: Selbstbewusst, episch, nach vorn.', energy: [3, 5], moods: ['confident', 'hype'], bangerBias: true, length: 50, curve: 'rise' },
+  },
+  {
+    id: 'goodvibes',
+    title: 'Gute Laune',
+    cover: 'Gute Laune',
+    blurb: 'Nur Songs, die gute Laune machen.',
+    palette: { bg: '#FFD93D', dot: '#FFE98A', ink: '#4A3300' },
+    intent: { ...base, name: 'Gute Laune', description: 'Sonnige, leichte Songs, bei denen man mitsingt.', energy: [3, 5], moods: ['happy', 'hype'], length: 60, curve: 'flat' },
+  },
 ];
 
 export const presetById = (id: string) => PRESETS.find((p) => p.id === id);

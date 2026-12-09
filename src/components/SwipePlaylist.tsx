@@ -51,10 +51,11 @@ export function SwipePlaylist({ kept }: { kept: Track[] }) {
         }
         if (remove.length) {
           // Nur zurücknehmen, wenn in Spotify niemand sonst etwas geändert hat.
-          const { uris } = await spotify.playlistSnapshot(cur.id);
-          if (uris.join() === cur.uris.join()) {
-            const next = cur.uris.filter((u) => !remove.includes(u));
-            if (next.length) await spotify.replaceItems(cur.id, next);
+          // Lokale Dateien oder Podcasts in der Playlist: nie überschreiben, sonst gingen sie verloren.
+          const { uris, unsupported } = await spotify.playlistSnapshot(cur.id);
+          const next = cur.uris.filter((u) => !remove.includes(u));
+          if (unsupported === 0 && next.length && uris.join() === cur.uris.join()) {
+            await spotify.replaceItems(cur.id, next);
             cur.uris = next;
             remove.forEach((u) => sessionAdded.delete(u));
           }

@@ -81,8 +81,17 @@ export async function scoutTrends(
   kind: TrendKind,
   opts: { now?: Date; maxLists?: number; onList?: (done: number, total: number) => void } = {},
 ): Promise<TrendHit[]> {
+  return scoutPlaylists(trendQueries(kind, opts.now ?? new Date()), kind, opts);
+}
+
+/** Wie scoutTrends, aber mit eigenen Suchbegriffen (z. B. „gym motivation 2026“ für die feste Gym-Playlist). */
+export async function scoutPlaylists(
+  queries: string[],
+  kind: TrendKind,
+  opts: { now?: Date; maxLists?: number; onList?: (done: number, total: number) => void } = {},
+): Promise<TrendHit[]> {
   const now = opts.now ?? new Date();
-  const found = await Promise.all(trendQueries(kind, now).map((q) => spotify.searchPlaylists(q, 6).catch(() => [] as spotify.PublicPlaylist[])));
+  const found = await Promise.all(queries.map((q) => spotify.searchPlaylists(q, 6).catch(() => [] as spotify.PublicPlaylist[])));
   // Pro Suche die zwei besten Listen: genug Songs, nicht aus einem anderen Jahr.
   const seen = new Set<string>();
   const picked: spotify.PublicPlaylist[] = [];
@@ -151,19 +160,29 @@ export async function scoutSimilar(
   opts: { known?: Set<string>; maxLists?: number; onList?: (done: number, total: number) => void } = {},
 ): Promise<SimilarHit[]> {
   const pickSeeds = seeds.slice(0, 8);
-  const found = await Promise.all(pickSeeds.map((s) => spotify.searchPlaylists(s, 5).catch(() => [] as spotify.PublicPlaylist[])));
+  // Nur der Künstlername liefert oft „Alle Songs von X“ – das bringt nichts Neues. Deshalb gemischte Suchen:
+  // „songs like X“, „X vibes“ und Paare deiner Künstler (Playlists, in denen beide stehen).
+  const queries: { q: string; seed: string }[] = [];
+  pickSeeds.forEach((s, i) => {
+    queries.push({ q: `songs like ${s}`, seed: s }, { q: `${s} vibes`, seed: s });
+    const other = pickSeeds[(i + 1) % pickSeeds.length];
+    if (other && other !== s) queries.push({ q: `${s} ${other}`, seed: s });
+  });
+  const found = await Promise.all(queries.map(({ q }) => spotify.searchPlaylists(q, 5).catch(() => [] as spotify.PublicPlaylist[])));
   const seen = new Set<string>();
   const picked: (spotify.PublicPlaylist & { seed: string })[] = [];
+  const onlyArtist = (name: string) => /\b(this is|complete|best of|discography|alle songs|all songs)\b/i.test(name);
   found.forEach((results, i) => {
     let taken = 0;
     for (const p of results) {
-      if (taken >= 2 || seen.has(p.id) || p.ownerId === 'spotify' || p.total < 20) continue;
+      if (taken >= 2 || seen.has(p.id) || p.ownerId === 'spotify' || p.total < 15 || onlyArtist(p.name)) continue;
       seen.add(p.id);
-      picked.push({ ...p, seed: pickSeeds[i] });
+      picked.push({ ...p, seed: queries[i].seed });
       taken++;
     }
   });
-  const lists = picked.slice(0, opts.maxLists ?? 14);
+  // Gleichmäßig über die Ausgangs-Künstler verteilen, statt die ersten Suchen zu bevorzugen.
+  const lists = picked.sort(() => Math.random() - 0.5).slice(0, opts.maxLists ?? 24);
   const read: (TrendList & { seed: string })[] = [];
   let done = 0;
   await Promise.all(

@@ -22,6 +22,7 @@ import {
   type PlaylistHealth,
 } from '../lib/store';
 import { Button, Card, Cover, Progress, SectionTitle, cx, fmt } from '../components/ui';
+import { CorePlaylists } from '../components/CorePlaylists';
 
 export function Start() {
   const library = useStore((s) => s.library);
@@ -171,6 +172,8 @@ export function Start() {
           )}
         </Card>
       </section>
+
+      <CorePlaylists />
 
       <section aria-labelledby="mixe">
         <SectionTitle action={<a href={href('/mixe')} className="text-[15px] font-medium text-accent">Alle anzeigen</a>}>
@@ -383,7 +386,7 @@ function Automation() {
           <span className="text-[13px] font-semibold uppercase tracking-wider text-muted">Automatik im Hintergrund</span>
           <p className="mt-1.5 text-[15px] leading-relaxed text-muted-2">
             {a.enabled
-              ? 'An. Jeden Morgen gegen 6 Uhr erneuert Vibeify deine Tägliche Überraschung, am Monatsanfang kommt die Monats-Playlist. Auch wenn die App zu ist.'
+              ? 'An. Jeden Morgen gegen 6 Uhr erneuert Vibeify deine Tägliche Überraschung, am Monatsanfang kommt die Monats-Playlist, deine festen Playlists frischt sie jede Woche auf. Auch wenn die App zu ist.'
               : 'Aus. Playlists werden nur erneuert, wenn du Vibeify öffnest. Einschalten braucht eine zweite, eigene Spotify-Freigabe für den Server.'}
           </p>
           {a.enabled && last && (

@@ -6,6 +6,8 @@ import * as spotify from './spotify';
 import * as ai from './ai';
 import { makeCover } from './cover';
 import { songKey } from '../engine/cleanup';
+import { composeCore, coreById } from '../engine/core';
+import { coreCandidates } from './corebuild';
 import { scoutSimilar, scoutTrends, type TrendHit } from './trends';
 import { noSteps, tracker, type OnProgress, type StageDef, type Steps } from './progress';
 import { buildMix, mergeDiscoveries } from '../engine/mix';
@@ -55,6 +57,16 @@ interface AutoState {
   extendRejects?: Record<string, { id: string; label: string; artist: string }[]>;
   /** Fortschritt im geführten Einstieg auf der Startseite. */
   guide?: { swiped?: number; extended?: boolean; cleaned?: boolean; dismissed?: boolean };
+  /** Feste Playlists (Gym, Cruising …): Spotify-Id, letzte Auffrischung, was Vibeify eingetragen hat. */
+  core?: Record<string, CoreEntry>;
+}
+
+export interface CoreEntry {
+  id: string;
+  url: string;
+  name: string;
+  updated: string; // JJJJ-MM-TT
+  written: string[];
 }
 
 export interface State {
@@ -949,6 +961,62 @@ export async function ensureMonthly(force = false) {
   const saved = await saveMix(mix, 'monthly', remember);
   await remember({ id: saved.playlistId, url: saved.url });
   toast(`${intent.name} ist da: deine neue Monats-Playlist.`, { href: saved.url });
+}
+
+/**
+ * Feste Playlist anlegen oder jetzt auffrischen. Selbst hinzugefügte Songs und Flammen bleiben;
+ * danach frischt die Automatik sie jede Woche auf.
+ */
+export async function buildCore(coreId: string): Promise<CoreEntry> {
+  const def = coreById(coreId);
+  const preset = PRESETS.find((p) => p.id === coreId);
+  const s = getState();
+  if (!def || !preset || !s.me) throw new Error('Unbekannte Playlist.');
+  await loadPlaylists();
+  const playlists = getState().playlists;
+  const all = getState().auto.core ?? {};
+  const existing = all[coreId] && playlists.some((p) => p.id === all[coreId].id) ? all[coreId] : undefined;
+  const cand = await coreCandidates(def, {
+    input: engineInput(),
+    meId: s.me.id,
+    exclude: new Set(Object.values(all).map((c) => c.id)),
+    playlists,
+  });
+  const current = existing ? await spotify.playlistTracks(existing.id).catch(() => undefined) : undefined;
+  const { tracks, written } = composeCore({
+    length: def.length,
+    ...cand,
+    current,
+    written: existing?.written,
+    bangers: s.feedback.bangers,
+    nope: s.feedback.nope,
+  });
+  if (tracks.length < 10) throw new Error('Zu wenige passende Songs gefunden. Lass erst die Song-DNA fertig werden.');
+
+  let id = existing?.id;
+  let url = existing?.url;
+  let name = existing?.name ?? def.name;
+  if (!id) {
+    // Gibt es schon eine eigene Playlist mit dem Namen (z. B. deine alte „Gym“), nicht verwechseln.
+    if (playlists.some((p) => p.ownerId === s.me!.id && p.name.toLowerCase() === name.toLowerCase())) name = `${name} · neu`;
+    const created = await spotify.createPlaylist(name, `${preset.intent.description} Frischt sich jede Woche auf. · Vibeify`);
+    id = created.id;
+    url = created.url;
+    // Sofort merken, damit ein späterer Fehler keine zweite Playlist erzeugt.
+    const early = { ...getState().auto, core: { ...(getState().auto.core ?? {}), [coreId]: { id, url, name, updated: '', written: [] } } };
+    setState({ auto: early });
+    await persist('auto', early);
+    await spotify.uploadCover(id, await makeCover(preset.cover, preset.palette)).catch(() => {});
+  } else {
+    await backupPlaylist(id, name);
+  }
+  await spotify.replaceItems(id, tracks.map((t) => t.uri));
+  const entry: CoreEntry = { id, url: url ?? `https://open.spotify.com/playlist/${id}`, name, updated: today(), written };
+  const auto = { ...getState().auto, core: { ...(getState().auto.core ?? {}), [coreId]: entry } };
+  setState({ auto });
+  await persist('auto', auto);
+  void loadPlaylists();
+  return entry;
 }
 
 /** Eigene, von Vibeify angelegte Playlist mit diesem Namen (z. B. nach Gerätewechsel). */
