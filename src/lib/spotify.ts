@@ -291,6 +291,16 @@ export async function uploadCover(playlistId: string, jpegBase64: string) {
 
 // ---------- Abspielen ----------
 
+/** Springt im laufenden Song an eine Stelle. */
+export async function seek(positionMs: number): Promise<boolean> {
+  try {
+    await sp(`/me/player/seek?position_ms=${Math.max(0, Math.round(positionMs))}`, { method: 'PUT' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Spielt auf dem aktiven Spotify-Gerät. Gibt false zurück, wenn keins aktiv ist. */
 export async function play(opts: { uris?: string[]; contextUri?: string; positionMs?: number }): Promise<boolean> {
   try {
