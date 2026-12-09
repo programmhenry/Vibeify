@@ -4,9 +4,10 @@ import * as spotify from '../src/lib/spotify.js';
 import { scoutTrends } from '../src/lib/trends.js';
 import { dailySurprise, monthlyMix, monthName } from '../src/engine/auto.js';
 import { composeCore, coreById, coreDue } from '../src/engine/core.js';
+import { songKey } from '../src/engine/cleanup.js';
 import { coreCandidates } from '../src/lib/corebuild.js';
 import type { EngineInput, Feedback, PickedTrack, SongDna, SuggestionHistory, Track } from '../src/engine/types.js';
-import { discover } from './ai.js';
+import { discover, vibeCheck } from './ai.js';
 import { getJson, keys, kv, setJson } from './kv.js';
 
 export interface AutoUser {
@@ -177,9 +178,18 @@ export async function runForUser(userId: string, now = new Date()): Promise<stri
           delete auto.core[coreId]; // in Spotify gelöscht: nicht neu anlegen
           continue;
         }
-        const cand = await coreCandidates(def, { input, meId: me.id, exclude: new Set(Object.values(auto.core).map((c) => c.id)), now, playlists });
+        const cand = await coreCandidates(def, { input, meId: me.id, exclude: new Set(Object.values(auto.core).map((c) => c.id)), now, playlists, check: (i) => vibeCheck(i) });
         const current = await spotify.playlistTracks(entry.id);
-        const { tracks, written } = composeCore({ length: def.length, ...cand, current, written: entry.written, bangers: input.feedback.bangers, nope: input.feedback.nope });
+        const fitting = new Set([...cand.library, ...cand.legacy, ...cand.trends].map(songKey));
+        const { tracks, written } = composeCore({
+          length: def.length,
+          ...cand,
+          stillFits: (t) => fitting.has(songKey(t)),
+          current,
+          written: entry.written,
+          bangers: input.feedback.bangers,
+          nope: input.feedback.nope,
+        });
         if (tracks.length < 10) continue;
         await spotify.replaceItems(entry.id, tracks.map((t) => t.uri));
         auto.core[coreId] = { ...entry, updated: today, written };

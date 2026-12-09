@@ -981,11 +981,14 @@ export async function buildCore(coreId: string): Promise<CoreEntry> {
     meId: s.me.id,
     exclude: new Set(Object.values(all).map((c) => c.id)),
     playlists,
+    check: (input) => ai.vibeCheck(input),
   });
   const current = existing ? await spotify.playlistTracks(existing.id).catch(() => undefined) : undefined;
+  const fitting = new Set([...cand.library, ...cand.legacy, ...cand.trends].map(songKey));
   const { tracks, written } = composeCore({
     length: def.length,
     ...cand,
+    stillFits: (t) => fitting.has(songKey(t)),
     current,
     written: existing?.written,
     bangers: s.feedback.bangers,

@@ -38,6 +38,8 @@ export interface CoreInput {
   nope?: Record<string, number>;
   /** Anteil, der beim Auffrischen bleibt. */
   keepShare?: number;
+  /** Beim Auffrischen bleiben nur Songs, die noch zum Vibe passen (sonst egal) – Flammen immer. */
+  stillFits?: (t: Track) => boolean;
   rng?: Rng;
 }
 
@@ -75,7 +77,8 @@ export function composeCore(input: CoreInput): { tracks: Track[]; written: strin
   for (const t of userAdded) if (!keys.has(songKey(t))) take(t, own);
   const kept: Track[] = [];
   const keepOrder = [...ours.filter((t) => bangers[t.id]), ...shuffle(ours.filter((t) => !bangers[t.id]), rng)];
-  for (const t of keepOrder) if (kept.length < keepN && ok(t)) take(t, kept);
+  const fits = input.stillFits ?? (() => true);
+  for (const t of keepOrder) if (kept.length < keepN && ok(t) && (bangers[t.id] || fits(t))) take(t, kept);
 
   // Neu auffüllen: abwechselnd aus den drei Quellen, ungefähr 50 % Likes, 25 % alte Playlists, 25 % Trends.
   const need = Math.max(0, input.length - kept.length - own.length);
