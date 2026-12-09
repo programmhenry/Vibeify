@@ -36,7 +36,7 @@ export function useOwnPlaylists(): Target[] {
 }
 
 /** Auswahl mit Suche; 1–9 wählt direkt, Enter nimmt den ersten Treffer, Esc schließt. */
-export function PlaylistPicker({ onPick, onClose }: { onPick: (t: Target) => void; onClose: () => void }) {
+export function PlaylistPicker({ onPick, onClose, title }: { onPick: (t: Target) => void; onClose: () => void; title?: string }) {
   const all = useOwnPlaylists();
   const [q, setQ] = useState('');
   const [creating, setCreating] = useState(false);
@@ -60,7 +60,7 @@ export function PlaylistPicker({ onPick, onClose }: { onPick: (t: Target) => voi
 
   return (
     <div
-      className="absolute inset-x-0 top-0 z-30 flex max-h-[min(520px,80dvh)] flex-col rounded-3xl bg-white p-4 shadow-lift"
+      className="flex max-h-[min(520px,80dvh)] flex-col rounded-3xl bg-white p-4 shadow-lift"
       onKeyDown={(e) => {
         if (e.key === 'Escape') onClose();
         else if (e.key === 'Enter') {
@@ -77,6 +77,7 @@ export function PlaylistPicker({ onPick, onClose }: { onPick: (t: Target) => voi
         e.stopPropagation();
       }}
     >
+      {title && <div className="mb-2 truncate px-1 text-[15px] font-bold">{title}</div>}
       <div className="flex items-center gap-2">
         <input
           ref={input}

@@ -194,3 +194,94 @@ export async function scoutSimilar(
   );
   return rankSimilar(read, pickSeeds, opts.known);
 }
+
+// ---------- Klassiker: Must-know-Songs eines Genres oder Künstlers ----------
+
+export interface ClassicWorld {
+  id: string;
+  label: string;
+  queries: string[];
+  artists: string[]; // Vorschläge zum Antippen
+}
+
+export const CLASSIC_WORLDS: ClassicWorld[] = [
+  { id: 'us-rap', label: 'Ami-Rap', queries: ['hip hop classics', 'rap classics', 'essential hip hop', 'best rap songs of all time', '2000s hip hop', '2010s rap hits'], artists: ['Kanye West', 'Drake', 'Kendrick Lamar', 'Eminem', 'JAY-Z', 'J. Cole', 'Travis Scott', '50 Cent', 'Lil Wayne', '2Pac', 'The Notorious B.I.G.', 'Nas', 'A$AP Rocky', 'Future'] },
+  { id: 'deutschrap', label: 'Deutschrap', queries: ['deutschrap klassiker', 'deutschrap classics', 'deutschrap hymnen', 'beste deutschrap songs', 'deutschrap 2000er'], artists: ['Sido', 'Bushido', 'Kool Savas', 'Haftbefehl', 'Casper', 'Cro', 'Capital Bra', 'RAF Camora', 'Apache 207', 'Kollegah', 'Samy Deluxe', 'K.I.Z'] },
+  { id: 'rnb', label: 'R&B', queries: ['rnb classics', 'r&b classics 90s 2000s', 'essential rnb', 'best rnb songs of all time'], artists: ['Usher', 'Beyoncé', 'Frank Ocean', 'The Weeknd', 'SZA', 'Rihanna', 'Chris Brown', 'Alicia Keys', 'Brent Faiyaz', 'Bryson Tiller'] },
+  { id: 'trap', label: 'Trap', queries: ['trap classics', 'trap bangers', 'atlanta trap classics', 'best trap songs'], artists: ['Future', 'Young Thug', 'Migos', 'Travis Scott', 'Playboi Carti', '21 Savage', 'Gucci Mane', 'Lil Baby'] },
+  { id: 'edm', label: 'House & EDM', queries: ['edm classics', 'house classics', 'festival anthems', 'best edm songs of all time'], artists: ['Avicii', 'Swedish House Mafia', 'Calvin Harris', 'David Guetta', 'Daft Punk', 'Martin Garrix', 'Fisher', 'Fred again..'] },
+  { id: 'rock', label: 'Rock', queries: ['rock classics', 'rock anthems', 'best rock songs of all time', 'alternative rock classics'], artists: ['Linkin Park', 'Red Hot Chili Peppers', 'Nirvana', 'Arctic Monkeys', 'Queen', 'AC/DC', 'The Killers', 'Foo Fighters'] },
+  { id: 'pop2000', label: 'Pop-Hymnen', queries: ['2000s pop hits', '2010s pop anthems', 'pop classics', 'throwback pop hits'], artists: ['Rihanna', 'Justin Timberlake', 'Lady Gaga', 'Katy Perry', 'Britney Spears', 'Bruno Mars', 'Taylor Swift'] },
+  { id: 'afro', label: 'Afrobeats', queries: ['afrobeats classics', 'afrobeats hits', 'best afrobeats songs', 'amapiano hits'], artists: ['Burna Boy', 'Wizkid', 'Davido', 'Rema', 'Tems', 'Ayra Starr'] },
+  { id: 'latin', label: 'Latin', queries: ['reggaeton classics', 'reggaeton viejo', 'latin hits classics', 'best reggaeton songs'], artists: ['Bad Bunny', 'Daddy Yankee', 'J Balvin', 'Karol G', 'Ozuna', 'Feid'] },
+];
+
+export interface ClassicHit {
+  track: Track;
+  lists: number;
+  of: number;
+  artist?: string; // gesetzt bei Künstler-Klassikern
+}
+
+const lower = (s: string) => s.toLowerCase();
+
+/** Rangliste aus mehreren „Best of“-Listen: je öfter ein Song auftaucht, desto mehr Must-know. */
+export function rankClassics(lists: TrendList[], artist?: string): ClassicHit[] {
+  const byKey = new Map<string, { track: Track; lists: Set<string> }>();
+  for (const list of lists)
+    for (const { track } of list.items) {
+      if (artist && !track.artists.some((a) => lower(a.name) === lower(artist))) continue;
+      const k = key(track);
+      const e = byKey.get(k) ?? { track, lists: new Set<string>() };
+      e.lists.add(list.name);
+      byKey.set(k, e);
+    }
+  return [...byKey.values()]
+    .map((e) => ({ track: e.track, lists: e.lists.size, of: lists.length, artist }))
+    .filter((h) => h.lists >= 2 || lists.length < 3)
+    .sort((a, b) => b.lists - a.lists);
+}
+
+async function readLists(queries: string[], perQuery: number, max: number): Promise<TrendList[]> {
+  const found = await Promise.all(queries.map((q) => spotify.searchPlaylists(q, 6).catch(() => [] as spotify.PublicPlaylist[])));
+  const seen = new Set<string>();
+  const picked: spotify.PublicPlaylist[] = [];
+  for (const results of found) {
+    let taken = 0;
+    for (const p of results) {
+      if (taken >= perQuery || seen.has(p.id) || p.ownerId === 'spotify' || p.total < 15) continue;
+      seen.add(p.id);
+      picked.push(p);
+      taken++;
+    }
+  }
+  const out: TrendList[] = [];
+  await Promise.all(
+    picked.slice(0, max).map(async (p) => {
+      const items = await spotify.playlistHead(p.id, 100).catch(() => []);
+      if (items.length) out.push({ name: p.id, items });
+    }),
+  );
+  return out;
+}
+
+/** Must-know-Songs: aus Genre-Klassiker-Listen und „Essentials/Best of“-Listen der gewählten Künstler. */
+export async function scoutClassics(opts: { world?: ClassicWorld; artists?: string[]; perArtist?: number }): Promise<ClassicHit[]> {
+  const jobs: Promise<ClassicHit[]>[] = [];
+  if (opts.world) jobs.push(readLists(opts.world.queries, 2, 12).then((l) => rankClassics(l).slice(0, 40)));
+  for (const a of opts.artists ?? [])
+    jobs.push(readLists([`${a} essentials`, `best of ${a}`, `${a} classics`, `${a} greatest hits`], 3, 10).then((l) => rankClassics(l, a).slice(0, opts.perArtist ?? 10)));
+  const groups = await Promise.all(jobs.map((j) => j.catch(() => [] as ClassicHit[])));
+  // Reißverschluss: abwechselnd aus allen Gruppen, damit nicht 10× Kanye am Stück kommt.
+  const out: ClassicHit[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; groups.some((g) => i < g.length); i++)
+    for (const g of groups) {
+      const h = g[i];
+      if (h && !seen.has(key(h.track))) {
+        seen.add(key(h.track));
+        out.push(h);
+      }
+    }
+  return out;
+}

@@ -58,3 +58,19 @@ describe('Ähnliches über Playlists', () => {
     expect(ranked[0].lists).toBe(2);
   });
 });
+
+import { rankClassics } from './trends.js';
+describe('Klassiker', () => {
+  it('Künstler-Klassiker: nur Songs des Künstlers, sortiert nach Anzahl Best-of-Listen', () => {
+    const k = (id: string, n: string) => t(id, n, 'Kanye West');
+    const other = t('x', 'Other', 'Someone');
+    const lists = [
+      { name: 'a', items: [k('1', 'Heartless'), k('2', 'Power'), other].map((track) => ({ track, addedAt: '' })) },
+      { name: 'b', items: [k('1', 'Heartless'), k('2', 'Power')].map((track) => ({ track, addedAt: '' })) },
+      { name: 'c', items: [k('1', 'Heartless'), k('3', 'Rare')].map((track) => ({ track, addedAt: '' })) },
+    ];
+    const r = rankClassics(lists, 'kanye west');
+    expect(r.map((h) => h.track.name)).toEqual(['Heartless', 'Power']);
+    expect(r[0].lists).toBe(3);
+  });
+});

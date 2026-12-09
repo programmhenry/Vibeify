@@ -1,38 +1,66 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion';
-import { FastForward, Flame, Heart, ListPlus, Play, RotateCcw, X } from 'lucide-react';
+import { Check, ChevronRight, FastForward, Flame, Heart, Play, Plus, RotateCcw, X } from 'lucide-react';
 import { dailySurprise } from '../engine/auto';
 import type { Track } from '../engine/types';
+import { songKey } from '../engine/cleanup';
 import { NO_DEVICE, previewTrack, usePreviewId } from '../lib/preview';
 import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, markNope, toast, toggleBanger, type DiscoverMode } from '../lib/store';
 import { isAiLimit } from '../lib/ai';
-import { tracker, type ProgressInfo } from '../lib/progress';
-import { SwipePlaylist } from '../components/SwipePlaylist';
+import { tracker, type ProgressInfo, type StageDef } from '../lib/progress';
+import { appendItems, playlistSnapshot, playlistTracks, replaceItems } from '../lib/spotify';
+import { go } from '../lib/router';
+import { CLASSIC_WORLDS, scoutClassics } from '../lib/trends';
 import { PlaylistPicker, rememberTarget, useOwnPlaylists, type Target } from '../components/PlaylistPicker';
-import { songKey } from '../engine/cleanup';
-import { appendItems, playlistTracks } from '../lib/spotify';
 import { Button, LoadingProgress, Segmented, Toggle, cx } from '../components/ui';
 
-type Source = DiscoverMode | 'forgotten' | 'more';
+type Source = DiscoverMode | 'forgotten' | 'more' | 'classics';
 interface Card {
   track: Track;
   why: string;
-  kind: 'tiktok' | 'new' | 'similar' | 'forgotten';
+  kind: 'tiktok' | 'new' | 'similar' | 'forgotten' | 'classic';
 }
-type Verdict = 'nope' | 'like' | 'banger' | 'moved';
+type Verdict = 'nope' | 'like' | 'banger';
 
 const KIND_LABEL: Record<Card['kind'], string> = {
   tiktok: 'TikTok-Trend',
   new: 'Neu erschienen',
   similar: 'Passt zu dir',
   forgotten: 'Aus deinen Likes',
+  classic: 'Must-know',
 };
 const KIND_STYLE: Record<Card['kind'], string> = {
   tiktok: 'bg-viral-soft text-viral',
   new: 'bg-[#E6F7EF] text-[#137A4F]',
   similar: 'bg-accent-soft text-accent-ink',
   forgotten: 'bg-line text-muted-2',
+  classic: 'bg-[#FFF3D6] text-[#8A5A00]',
 };
+
+const CLASSIC_STAGES: StageDef[] = [{ id: 'read', label: 'Best-of-Listen lesen …', ms: 9_000 }];
+
+// Ziel für „Behalten“ (Likes + diese Playlist), über Besuche hinweg gemerkt.
+const TARGET_KEY = 'vibeify.discoverTarget';
+const loadTarget = (): Target | null => {
+  try {
+    return JSON.parse(localStorage.getItem(TARGET_KEY) ?? 'null');
+  } catch {
+    return null;
+  }
+};
+const CLASSICS_KEY = 'vibeify.classics';
+interface ClassicsSel {
+  world?: string;
+  artists: string[];
+}
+
+/** Entfernt einen Song nur dann wieder, wenn er noch als letzter drinsteht und nichts Lokales in der Playlist ist. */
+async function removeLastIfMine(playlistId: string, uri: string): Promise<boolean> {
+  const { uris, unsupported } = await playlistSnapshot(playlistId);
+  if (unsupported || uris[uris.length - 1] !== uri || uris.length < 2) return false;
+  await replaceItems(playlistId, uris.slice(0, -1));
+  return true;
+}
 
 export function Discover() {
   const [source, setSource] = useState<Source>('mixed');
@@ -40,31 +68,60 @@ export function Discover() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ text: string; limit: boolean } | null>(null);
   const [progress, setProgress] = useState<ProgressInfo | null>(null);
-  const [done, setDone] = useState<{ card: Card; verdict: Verdict; target?: string }[]>([]);
+  const [done, setDone] = useState<{ card: Card; verdict: Verdict; addedTo?: string }[]>([]);
   const [autoplay, setAutoplay] = useState(false);
-
+  const [target, setTargetState] = useState<Target | null>(loadTarget);
+  const [picker, setPicker] = useState<'target' | 'extra' | null>(null);
+  const [extras, setExtras] = useState<Record<string, string[]>>({}); // Song-Id → Playlists, in denen er zusätzlich gelandet ist
+  const [classicsSel, setClassicsSel] = useState<ClassicsSel>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(CLASSICS_KEY) ?? '') as ClassicsSel;
+    } catch {
+      return { world: 'us-rap', artists: ['Kanye West', 'Drake', 'Kendrick Lamar'] };
+    }
+  });
+  const [classicsOpen, setClassicsOpen] = useState(true);
+  const own = useOwnPlaylists();
   const keptRef = useRef<Track[]>([]);
-  const load = useCallback(async (src: Source, force = false) => {
+  const contents = useRef(new Map<string, Promise<Set<string>>>());
+
+  const setTarget = (t: Target | null) => {
+    setTargetState(t);
+    if (t) {
+      localStorage.setItem(TARGET_KEY, JSON.stringify(t));
+      rememberTarget(t.id);
+    } else localStorage.removeItem(TARGET_KEY);
+  };
+
+  const load = useCallback(async (src: Source, force = false, sel?: ClassicsSel) => {
     setLoading(true);
     setError(null);
     setProgress(null);
-    const steps = tracker('discover', DISCOVER_STAGES, setProgress);
+    const steps = tracker('discover', src === 'classics' ? CLASSIC_STAGES : DISCOVER_STAGES, setProgress);
     try {
       if (src === 'forgotten') {
         const { tracks } = dailySurprise(engineInput(), new Set(), 40);
+        setCards(tracks.map((t) => ({ track: t, why: `Geliked ${new Date(t.addedAt).getFullYear()}, lange nicht gehört`, kind: 'forgotten' })));
+      } else if (src === 'classics') {
+        const s = sel ?? { artists: [] };
+        steps.step('read');
+        const world = CLASSIC_WORLDS.find((w) => w.id === s.world);
+        const hits = await scoutClassics({ world, artists: s.artists });
+        // Was du schon in deinen Likes hast, kennst du – das überspringen.
+        const known = new Set(getState().library.map(songKey));
+        const nope = getState().feedback.nope;
+        const fresh = hits.filter((h) => !known.has(songKey(h.track)) && !nope[h.track.id]);
         setCards(
-          tracks.map((t) => ({
-            track: t,
-            why: `Geliked ${new Date(t.addedAt).getFullYear()}, lange nicht gehört`,
-            kind: 'forgotten',
+          fresh.map((h) => ({
+            track: h.track,
+            why: h.artist ? `in ${h.lists} von ${h.of} Best-of-Listen` : `Klassiker · in ${h.lists} von ${h.of} Listen`,
+            kind: 'classic',
           })),
         );
+        if (!fresh.length && hits.length) toast('Alle Klassiker davon hast du schon in deinen Likes.');
       } else {
-        // „Mehr davon“: Ähnliches rund um die Künstler deiner bisherigen Funde.
-        const items =
-          src === 'more'
-            ? await discoveries('similar', true, undefined, keptTaste(keptRef.current), steps)
-            : await discoveries(src, force, undefined, undefined, steps);
+        // „Mehr wie Funde“: Ähnliches rund um die Künstler deiner bisherigen Funde.
+        const items = src === 'more' ? await discoveries('similar', true, undefined, keptTaste(keptRef.current), steps) : await discoveries(src, force, undefined, undefined, steps);
         const nope = getState().feedback.nope;
         setCards(
           items
@@ -84,8 +141,20 @@ export function Discover() {
   }, []);
 
   useEffect(() => {
+    if (source === 'classics') {
+      setCards([]);
+      setLoading(false);
+      setClassicsOpen(true);
+      return;
+    }
     void load(source);
   }, [source, load]);
+
+  const startClassics = () => {
+    localStorage.setItem(CLASSICS_KEY, JSON.stringify(classicsSel));
+    setClassicsOpen(false);
+    void load('classics', true, classicsSel);
+  };
 
   const top = cards[0];
   const playingId = usePreviewId();
@@ -99,70 +168,86 @@ export function Discover() {
     if (autoplay && top) void preview(top, 1, true);
   }, [autoplay, top, preview]);
 
+  /** Legt einen Song in eine Playlist, außer eine Fassung davon ist schon drin. true = neu eingetragen. */
+  const addTo = async (playlistId: string, track: Track): Promise<boolean> => {
+    if (!contents.current.has(playlistId))
+      contents.current.set(
+        playlistId,
+        playlistTracks(playlistId)
+          .then((ts) => new Set(ts.map(songKey)))
+          .catch(() => new Set<string>()),
+      );
+    const inside = await contents.current.get(playlistId)!;
+    if (inside.has(songKey(track))) return false;
+    await appendItems(playlistId, [track.uri]);
+    inside.add(songKey(track));
+    return true;
+  };
+
   const [lastVerdict, setLastVerdict] = useState<Verdict>('like');
   const decide = async (verdict: Verdict) => {
     if (!top) return;
+    const card = top;
     setLastVerdict(verdict);
     setCards((c) => c.slice(1));
-    setDone((d) => [{ card: top, verdict }, ...d]);
+    const entry: { card: Card; verdict: Verdict; addedTo?: string } = { card, verdict };
+    setDone((d) => [entry, ...d]);
     markGuide({ swiped: (getState().auto.guide?.swiped ?? 0) + 1 });
     try {
-      if (verdict === 'nope') markNope(top.track.id);
-      else if (top.kind === 'forgotten') {
-        if (verdict === 'banger' && !getState().feedback.bangers[top.track.id]) toggleBanger(top.track.id);
-      } else {
-        await like([top.track]);
-        if (verdict === 'banger') toggleBanger(top.track.id);
-      }
-    } catch (e) {
-      toast((e as Error).message, { tone: 'error' });
-    }
-  };
-
-  // „In Playlist“: Song landet in einer beliebigen eigenen Playlist (nicht in der Swipe-Playlist) und in den Likes.
-  const [picker, setPicker] = useState(false);
-  const own = useOwnPlaylists();
-  const quick = own.slice(0, 3);
-  const contents = useRef(new Map<string, Promise<Set<string>>>());
-  const moveTo = async (t: Target) => {
-    setPicker(false);
-    const card = top;
-    if (!card) return;
-    rememberTarget(t.id);
-    // Steckt eine Fassung des Songs schon drin, nicht doppelt hinzufügen.
-    if (!contents.current.has(t.id)) contents.current.set(t.id, playlistTracks(t.id).then((ts) => new Set(ts.map(songKey))).catch(() => new Set<string>()));
-    const inside = await contents.current.get(t.id)!;
-    const k = songKey(card.track);
-    setLastVerdict('moved');
-    setCards((c) => c.filter((x) => x.track.id !== card.track.id));
-    setDone((d) => [{ card, verdict: 'moved', target: t.name }, ...d]);
-    markGuide({ swiped: (getState().auto.guide?.swiped ?? 0) + 1 });
-    try {
-      if (inside.has(k)) toast(`„${card.track.name}“ ist schon in „${t.name}“.`);
-      else {
-        await appendItems(t.id, [card.track.uri]);
-        inside.add(k);
-        toast(`In „${t.name}“ gelegt.`);
+      if (verdict === 'nope') {
+        markNope(card.track.id);
+        return;
       }
       if (card.kind !== 'forgotten') await like([card.track]);
+      if (verdict === 'banger' && !getState().feedback.bangers[card.track.id]) toggleBanger(card.track.id);
+      if (target && (await addTo(target.id, card.track))) {
+        entry.addedTo = target.id;
+        setDone((d) => [...d]);
+      }
     } catch (e) {
       toast((e as Error).message, { tone: 'error' });
     }
   };
 
-  const undo = () => {
+  const undo = async () => {
     const [last, ...rest] = done;
     if (!last) return;
-    if (last.verdict === 'moved') toast(`Der Song bleibt in „${last.target}“, dort bei Bedarf in Spotify entfernen.`);
     setDone(rest);
     setCards((c) => [last.card, ...c]);
     if (last.verdict === 'nope') markNope(last.card.track.id, false);
     if (last.verdict === 'banger' && getState().feedback.bangers[last.card.track.id]) toggleBanger(last.card.track.id);
+    if (last.addedTo) {
+      const ok = await removeLastIfMine(last.addedTo, last.card.track.uri).catch(() => false);
+      if (ok) contents.current.get(last.addedTo)?.then((s) => s.delete(songKey(last.card.track)));
+      else toast('Der Song bleibt in der Playlist – dort hat sich inzwischen etwas geändert.');
+    }
   };
 
-  // Tastatur: ← weg, → behalten, ↑ Banger, ↓/Leertaste anspielen (nochmal = 15 s weiter), ⌫ rückgängig.
-  const keys = useRef({ decide, undo, preview, top, openPicker: () => setPicker(true) });
-  keys.current = { decide, undo, preview, top, openPicker: () => top && setPicker(true) };
+  /** „Auch in“: aktuellen Song zusätzlich in eine Playlist legen (oder wieder herausnehmen). Karte bleibt. */
+  const toggleExtra = async (t: Target) => {
+    if (!top) return;
+    const id = top.track.id;
+    const has = extras[id]?.includes(t.id);
+    rememberTarget(t.id);
+    try {
+      if (has) {
+        if (await removeLastIfMine(t.id, top.track.uri)) {
+          contents.current.get(t.id)?.then((s) => s.delete(songKey(top.track)));
+          setExtras((x) => ({ ...x, [id]: (x[id] ?? []).filter((p) => p !== t.id) }));
+        } else toast(`Lässt sich nicht mehr automatisch aus „${t.name}“ nehmen.`);
+        return;
+      }
+      const added = await addTo(t.id, top.track);
+      setExtras((x) => ({ ...x, [id]: [...(x[id] ?? []), t.id] }));
+      toast(added ? `Auch in „${t.name}“.` : `„${top.track.name}“ ist schon in „${t.name}“.`);
+    } catch (e) {
+      toast((e as Error).message, { tone: 'error' });
+    }
+  };
+
+  // Tastatur: ← weg, → behalten, ↑ Banger, ↓/Leertaste anspielen, P auch in …, ⌫ rückgängig.
+  const keys = useRef({ decide, undo, preview, top, setPicker });
+  keys.current = { decide, undo, preview, top, setPicker };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -174,13 +259,12 @@ export function Discover() {
         ArrowUp: () => void k.decide('banger'),
         ArrowDown: () => void k.preview(k.top, e.shiftKey ? -1 : 1),
         ' ': () => void k.preview(k.top, e.shiftKey ? -1 : 1),
-        Backspace: () => k.undo(),
-        p: () => k.openPicker(),
-        P: () => k.openPicker(),
+        Backspace: () => void k.undo(),
+        p: () => k.top && k.setPicker('extra'),
+        P: () => k.top && k.setPicker('extra'),
       };
       const fn = map[e.key];
       if (!fn) return;
-      // Buttons mit Fokus würden die Leertaste sonst doppelt auslösen; Pfeile würden die Seite scrollen.
       e.preventDefault();
       if (!e.repeat) fn();
     };
@@ -188,67 +272,66 @@ export function Discover() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // In die Swipe-Playlist kommt nur, was nicht in eine andere Playlist verschoben wurde.
-  const kept = useMemo(() => done.filter((d) => d.verdict === 'like' || d.verdict === 'banger').map((d) => d.card.track), [done]);
+  const kept = useMemo(() => done.filter((d) => d.verdict !== 'nope').map((d) => d.card.track), [done]);
   keptRef.current = kept;
+  const inTarget = target ? done.filter((d) => d.addedTo === target.id).length : 0;
+  const quick = own.filter((p) => p.id !== target?.id).slice(0, 4);
+  const extraIds = top ? (extras[top.track.id] ?? []) : [];
+  const showClassicsSetup = source === 'classics' && classicsOpen;
 
   return (
-    <div className="mx-auto max-w-[1160px] px-5 pt-6 md:px-10 md:pt-12 [@media(max-height:820px)]:md:pt-6">
-      <div className="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
-        <div>
-          <h1 className="tight text-[40px] font-extrabold leading-none md:text-[64px] [@media(max-height:820px)]:md:text-[44px]">Entdecken.</h1>
-          <p className="mt-2 max-w-xl text-[15px] font-medium text-muted md:text-[19px] [@media(max-height:820px)]:hidden">Song für Song: rechts behalten, links weg, Flamme für Banger.</p>
-        </div>
-        <div className="w-full md:w-auto md:min-w-[200px]">
-          <Toggle label="Automatisch anspielen" checked={autoplay} onChange={setAutoplay} />
+    <div className="mx-auto flex max-w-[1160px] flex-col px-5 pt-5 md:px-10 md:pt-8 lg:h-[calc(100dvh-72px)] lg:pb-6">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <h1 className="tight text-[36px] font-extrabold leading-none md:text-[48px]">Entdecken.</h1>
+        <div className="no-scrollbar -mx-5 overflow-x-auto px-5 md:mx-0 md:px-0">
+          <Segmented
+            className="min-w-[600px]"
+            value={source}
+            onChange={setSource}
+            options={[
+              { value: 'mixed', label: 'Für dich' },
+              { value: 'tiktok', label: 'TikTok' },
+              { value: 'new', label: 'Neu' },
+              { value: 'similar', label: 'Ähnlich' },
+              { value: 'classics', label: 'Klassiker' },
+              { value: 'forgotten', label: 'Vergessene' },
+              ...(kept.length >= 3 || source === 'more' ? [{ value: 'more' as const, label: 'Mehr wie Funde' }] : []),
+            ]}
+          />
         </div>
       </div>
 
-      <div className="no-scrollbar -mx-5 mt-6 overflow-x-auto px-5 md:mx-0 md:px-0 [@media(max-height:820px)]:mt-4">
-        <Segmented
-          className="min-w-[520px] md:max-w-[640px]"
-          value={source}
-          onChange={setSource}
-          options={[
-            { value: 'mixed', label: 'Für dich' },
-            { value: 'tiktok', label: 'TikTok' },
-            { value: 'new', label: 'Neu' },
-            { value: 'similar', label: 'Ähnlich' },
-            { value: 'forgotten', label: 'Vergessene Likes' },
-            ...(kept.length >= 3 || source === 'more' ? [{ value: 'more' as const, label: 'Mehr wie Funde' }] : []),
-          ]}
-        />
-      </div>
-
-      <div className="mt-5 grid items-start gap-5 md:mt-6 md:gap-8 lg:grid-cols-[auto_1fr] [@media(max-height:820px)]:mt-4">
-        {/* Karte passt sich der Bildschirmhöhe an: Am Handy stehen die Buttons darunter, am Desktop daneben. */}
-        <div className="relative mx-auto aspect-[3/4] w-[min(100%,420px,calc((100dvh-440px)*0.75))] min-w-[200px] lg:w-[min(420px,calc((100dvh-340px)*0.75))]">
-          {loading ? (
+      <div className="mt-5 grid min-h-0 flex-1 items-start gap-5 lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-8">
+        {/* Karte passt sich der Bildschirmhöhe an, am Desktop ohne Scrollen. */}
+        <div className="relative mx-auto aspect-[3/4] w-[min(100%,420px,calc((100dvh-420px)*0.75))] min-w-[200px] lg:w-[min(420px,calc((100dvh-200px)*0.75))]">
+          {showClassicsSetup ? (
+            <ClassicsSetup sel={classicsSel} onChange={setClassicsSel} onStart={startClassics} />
+          ) : loading ? (
             <div className="absolute inset-0 flex flex-col justify-end gap-3 overflow-hidden rounded-[28px] bg-white p-6 shadow-lift">
               <div className="skeleton absolute inset-x-0 top-0 h-[70%]" />
               {source === 'forgotten' ? (
                 <span className="relative text-sm font-semibold text-accent">Suche Vergessenes …</span>
               ) : (
-                <LoadingProgress p={progress} fallback="Trends und Neuerscheinungen sammeln …" className="relative" />
+                <LoadingProgress p={progress} fallback={source === 'classics' ? 'Best-of-Listen lesen …' : 'Trends und Neuerscheinungen sammeln …'} className="relative" />
               )}
             </div>
           ) : error ? (
             error.limit ? (
               <EmptyCard
                 title="KI macht Pause."
-                text="Das kostenlose KI-Tageslimit ist für heute verbraucht. Morgen früh gibt es wieder neue Vorschläge. Bis dahin: deine vergessenen Likes."
-                action={() => setSource('forgotten')}
-                actionLabel="Vergessene Likes zeigen"
+                text="Das kostenlose KI-Tageslimit ist für heute verbraucht. Probier „Klassiker“, „TikTok“ oder „Neu“ – die brauchen keine KI."
+                action={() => setSource('tiktok')}
+                actionLabel="TikTok zeigen"
               />
             ) : (
-              <EmptyCard title="Das hat nicht geklappt." text={error.text} action={() => load(source, true)} actionLabel="Nochmal" />
+              <EmptyCard title="Das hat nicht geklappt." text={error.text} action={() => load(source, true, classicsSel)} actionLabel="Nochmal" />
             )
           ) : !top ? (
             <EmptyCard
               title="Alles durch."
-              text={source === 'forgotten' ? 'Wechsel oben die Quelle oder hol dir neue Vorschläge.' : 'Neue Vorschläge holen? Vibeify sammelt dann frisch.'}
-              action={() => load(source, true)}
-              actionLabel="Neue Vorschläge"
+              text={source === 'classics' ? 'Wähl ein anderes Genre oder andere Künstler.' : 'Neue Vorschläge holen?'}
+              action={() => (source === 'classics' ? setClassicsOpen(true) : load(source, true))}
+              actionLabel={source === 'classics' ? 'Auswahl ändern' : 'Neue Vorschläge'}
             />
           ) : (
             <AnimatePresence initial={false} custom={lastVerdict}>
@@ -262,19 +345,12 @@ export function Discover() {
           )}
         </div>
 
-        <div className="flex flex-col gap-6">
-          <div className="flex items-center justify-center gap-4 lg:justify-start">
+        <div className="relative flex min-w-0 flex-col gap-4">
+          <div className="flex items-start justify-center gap-3 lg:justify-start">
             <RoundButton label="Weg" hint="←" onClick={() => decide('nope')} disabled={!top} className="text-muted-2">
               <X className="size-7" strokeWidth={2.4} />
             </RoundButton>
-            <RoundButton
-              label={playingId === top?.track.id ? '15 s weiter' : 'Ab der besten Stelle anspielen'}
-              hint="↓"
-              onClick={() => void preview(top)}
-              disabled={!top}
-              small
-              className="text-accent"
-            >
+            <RoundButton label={playingId === top?.track.id ? '15 s weiter' : 'Ab der besten Stelle anspielen'} hint="↓" onClick={() => void preview(top)} disabled={!top} small className="text-accent">
               {playingId === top?.track.id ? <FastForward className="size-5" fill="currentColor" /> : <Play className="size-5" fill="currentColor" />}
             </RoundButton>
             <RoundButton label="Banger" hint="↑" onClick={() => decide('banger')} disabled={!top} className="text-loop">
@@ -283,59 +359,159 @@ export function Discover() {
             <RoundButton label="Behalten" hint="→" onClick={() => decide('like')} disabled={!top} className="text-[#1FA971]">
               <Heart className="size-7" fill="currentColor" />
             </RoundButton>
-            <RoundButton label="In Playlist" hint="P" onClick={() => setPicker(true)} disabled={!top} small className="text-ink">
-              <ListPlus className="size-5" />
-            </RoundButton>
-            <RoundButton label="Rückgängig" hint="⌫" onClick={undo} disabled={!done.length} small className="text-muted">
+            <RoundButton label="Rückgängig" hint="⌫" onClick={() => void undo()} disabled={!done.length} small className="text-muted">
               <RotateCcw className="size-5" />
             </RoundButton>
           </div>
-          {quick.length > 0 && (
-            <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 lg:justify-start">
-              <span className="text-[13px] text-muted">Schnell in:</span>
-              {quick.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  disabled={!top}
-                  onClick={() => void moveTo(t)}
-                  className="max-w-[180px] truncate rounded-full bg-white px-3 py-1.5 text-[13px] font-semibold shadow-card transition hover:bg-accent-soft disabled:opacity-40"
-                >
-                  {t.name}
-                </button>
-              ))}
-            </div>
-          )}
-          {picker && (
-            <div className="relative">
-              <PlaylistPicker onPick={(t) => void moveTo(t)} onClose={() => setPicker(false)} />
-            </div>
-          )}
 
-          <div className="grid gap-2 rounded-3xl bg-white p-5 text-sm leading-relaxed shadow-card sm:grid-cols-2">
-            <p className="flex gap-2.5">
-              <Heart className="mt-0.5 size-4 shrink-0 text-[#1FA971]" fill="currentColor" />
-              <span>
-                <b>Behalten:</b> <span className="text-muted">Der Song kommt in deine Likes.</span>
-              </span>
-            </p>
-            <p className="flex gap-2.5">
-              <Flame className="mt-0.5 size-4 shrink-0 text-loop" fill="currentColor" />
-              <span>
-                <b>Banger:</b> <span className="text-muted">Auch in die Likes, und Vibeify spielt ihn in Gym-, Party- und Banger-Mixen und im Monatsmix öfter.</span>
-              </span>
-            </p>
-            <p className="flex gap-2.5 sm:col-span-2">
-              <Play className="mt-0.5 size-4 shrink-0 text-accent" fill="currentColor" />
-              <span className="text-muted">
-                Anspielen startet ungefähr am Refrain. Nochmal drücken springt 15 s weiter, Vibeify merkt sich, wann es bei dir losgehen soll.
-                <span className="hidden [@media(hover:hover)]:inline"> Tastatur: ← weg, → behalten, ↑ Banger, ↓ anspielen, P in eine andere Playlist, ⌫ zurück.</span>
-              </span>
-            </p>
+          {/* Wohin „Behalten“ geht – klar sichtbar und jederzeit änderbar. */}
+          <div className="rounded-3xl bg-white p-5 shadow-card">
+            <div className="text-[12px] font-semibold uppercase tracking-wider text-muted">Behalten landet in</div>
+            <div className="mt-2 flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-lg font-bold">{target ? `Likes + „${target.name}“` : 'Deinen Likes'}</div>
+                <div className="text-[13px] text-muted">
+                  {target ? `${inTarget} ${inTarget === 1 ? 'Song' : 'Songs'} in dieser Runde dazugekommen` : 'Wähl eine Playlist, dann landet jeder Fund auch dort.'}
+                </div>
+              </div>
+              <Button variant={target ? 'white' : 'dark'} onClick={() => setPicker('target')}>
+                {target ? 'Ändern' : 'Playlist wählen'}
+              </Button>
+            </div>
+            {target && (
+              <div className="mt-3 flex flex-wrap gap-2 text-[13px]">
+                <button type="button" onClick={() => go(`/playlist/${target.id}`)} className="inline-flex items-center gap-1 font-semibold text-accent">
+                  Darauf aufbauen <ChevronRight className="size-4" />
+                </button>
+                <span className="text-faint">·</span>
+                <button type="button" onClick={() => setTarget(null)} className="font-medium text-muted hover:text-ink">
+                  Nur Likes
+                </button>
+              </div>
+            )}
           </div>
 
-          <SwipePlaylist kept={kept} />
+          {/* Zusätzlich in weitere Playlists – beliebig viele, die Karte bleibt dabei liegen. */}
+          <div className="rounded-3xl bg-white p-5 shadow-card">
+            <div className="flex items-baseline justify-between gap-3">
+              <div className="text-[12px] font-semibold uppercase tracking-wider text-muted">Diesen Song auch in</div>
+              <kbd className="hidden rounded-md bg-line px-1.5 py-0.5 font-sans text-[11px] font-semibold text-muted [@media(hover:hover)]:block">P</kbd>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {quick.map((t) => {
+                const on = extraIds.includes(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    disabled={!top}
+                    onClick={() => void toggleExtra(t)}
+                    aria-pressed={on}
+                    className={cx(
+                      'inline-flex max-w-[200px] items-center gap-1.5 truncate rounded-full px-3 py-2 text-[13px] font-semibold transition disabled:opacity-40',
+                      on ? 'bg-[#1FA971] text-white' : 'bg-[#F2F2F5] hover:bg-accent-soft',
+                    )}
+                  >
+                    {on && <Check className="size-3.5 shrink-0" strokeWidth={3} />}
+                    <span className="truncate">{t.name}</span>
+                  </button>
+                );
+              })}
+              {extraIds
+                .filter((id) => !quick.some((q) => q.id === id))
+                .map((id) => (
+                  <span key={id} className="inline-flex items-center gap-1.5 rounded-full bg-[#1FA971] px-3 py-2 text-[13px] font-semibold text-white">
+                    <Check className="size-3.5" strokeWidth={3} />
+                    {own.find((p) => p.id === id)?.name ?? 'Playlist'}
+                  </span>
+                ))}
+              <button type="button" disabled={!top} onClick={() => setPicker('extra')} className="inline-flex items-center gap-1 rounded-full border border-dashed border-faint px-3 py-2 text-[13px] font-semibold text-muted hover:text-ink disabled:opacity-40">
+                <Plus className="size-3.5" /> Andere …
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1 text-[13px] leading-snug text-muted">
+            <span>
+              <Flame className="-mt-0.5 mr-1 inline size-3.5 text-loop" fill="currentColor" />
+              Banger = behalten + öfter in Gym-, Party- und Banger-Mixen. Anspielen startet am Refrain.
+            </span>
+            <div className="min-w-[190px]">
+              <Toggle label="Automatisch anspielen" checked={autoplay} onChange={setAutoplay} />
+            </div>
+          </div>
+
+          {picker && (
+            <div className="absolute inset-x-0 top-0 z-30">
+              <PlaylistPicker
+                title={picker === 'target' ? 'Wohin sollen deine Funde?' : `„${top?.track.name ?? ''}“ auch in …`}
+                onPick={(t) => {
+                  const mode = picker;
+                  setPicker(null);
+                  if (mode === 'target') setTarget(t);
+                  else void toggleExtra(t);
+                }}
+                onClose={() => setPicker(null)}
+              />
+            </div>
+          )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function ClassicsSetup({ sel, onChange, onStart }: { sel: ClassicsSel; onChange: (s: ClassicsSel) => void; onStart: () => void }) {
+  const [custom, setCustom] = useState('');
+  const world = CLASSIC_WORLDS.find((w) => w.id === sel.world);
+  const suggestions = [...new Set([...(world?.artists ?? []), ...sel.artists])];
+  const toggleArtist = (a: string) => onChange({ ...sel, artists: sel.artists.includes(a) ? sel.artists.filter((x) => x !== a) : [...sel.artists, a].slice(0, 8) });
+  const addCustom = () => {
+    const a = custom.trim();
+    if (a && !sel.artists.includes(a)) onChange({ ...sel, artists: [...sel.artists, a].slice(0, 8) });
+    setCustom('');
+  };
+  return (
+    <div className="absolute inset-0 flex flex-col overflow-hidden rounded-[28px] bg-white p-5 shadow-lift">
+      <div className="tight-2 text-xl font-bold">Klassiker, die man kennen muss</div>
+      <p className="mt-1 text-[13px] leading-snug text-muted">Wähl ein Genre und Künstler. Vibeify sucht die Songs, die in den meisten Best-of-Listen stehen – ohne die, die du schon hast.</p>
+      <div className="mt-3 text-[12px] font-semibold uppercase tracking-wider text-muted">Genre</div>
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {CLASSIC_WORLDS.map((w) => (
+          <button
+            key={w.id}
+            type="button"
+            onClick={() => onChange({ ...sel, world: sel.world === w.id ? undefined : w.id })}
+            className={cx('rounded-full px-3 py-1.5 text-[13px] font-semibold transition', sel.world === w.id ? 'bg-ink text-white' : 'bg-[#F2F2F5] hover:bg-line')}
+          >
+            {w.label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 text-[12px] font-semibold uppercase tracking-wider text-muted">Künstler</div>
+      <div className="no-scrollbar mt-1.5 flex min-h-0 flex-1 flex-wrap content-start gap-1.5 overflow-y-auto">
+        {suggestions.map((a) => (
+          <button
+            key={a}
+            type="button"
+            onClick={() => toggleArtist(a)}
+            className={cx('h-fit rounded-full px-3 py-1.5 text-[13px] font-semibold transition', sel.artists.includes(a) ? 'bg-accent text-white' : 'bg-[#F2F2F5] hover:bg-line')}
+          >
+            {a}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <input
+          value={custom}
+          onChange={(e) => setCustom(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && addCustom()}
+          placeholder="Weiterer Künstler …"
+          className="min-w-0 flex-1 rounded-xl border border-line bg-[#F7F7F9] px-3 py-2 text-[14px] outline-none focus:border-accent"
+        />
+        <Button variant="dark" disabled={!sel.world && !sel.artists.length} onClick={onStart}>
+          Los
+        </Button>
       </div>
     </div>
   );
@@ -348,7 +524,7 @@ function keptTaste(kept: Track[]) {
 }
 
 const exitTo = (v: Verdict) => ({
-  x: v === 'nope' ? -520 : v === 'like' || v === 'moved' ? 520 : 0,
+  x: v === 'nope' ? -520 : v === 'like' ? 520 : 0,
   y: v === 'banger' ? -560 : 0,
   opacity: 0,
   transition: { duration: 0.28 },
