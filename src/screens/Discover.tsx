@@ -43,7 +43,11 @@ const CLASSIC_STAGES: StageDef[] = [{ id: 'read', label: 'Best-of-Listen lesen �
 const TARGET_KEY = 'vibeify.discoverTarget';
 const loadTarget = (): Target | null => {
   try {
-    return JSON.parse(localStorage.getItem(TARGET_KEY) ?? 'null');
+    const t = JSON.parse(localStorage.getItem(TARGET_KEY) ?? 'null');
+    if (t) return t;
+    // Übernahme der früheren Swipe-Playlist (z. B. „Q4“).
+    const old = JSON.parse(localStorage.getItem('vibeify.swipePlaylist') ?? 'null') as { id?: string; name?: string } | null;
+    return old?.id && old.name ? { id: old.id, name: old.name } : null;
   } catch {
     return null;
   }
@@ -431,6 +435,11 @@ export function Discover() {
             </div>
           </div>
 
+          {source === 'classics' && !classicsOpen && (
+            <button type="button" onClick={() => setClassicsOpen(true)} className="self-start rounded-full bg-[#FFF3D6] px-4 py-2 text-[13px] font-semibold text-[#8A5A00]">
+              Klassiker: {[CLASSIC_WORLDS.find((w) => w.id === classicsSel.world)?.label, ...classicsSel.artists].filter(Boolean).slice(0, 4).join(', ')} · ändern
+            </button>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1 text-[13px] leading-snug text-muted">
             <span>
               <Flame className="-mt-0.5 mr-1 inline size-3.5 text-loop" fill="currentColor" />
