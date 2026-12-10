@@ -3,7 +3,7 @@
 // Ein Song, der in mehreren solcher Listen steht und dort gerade erst dazukam, ist ein echter Trend.
 // Läuft im Browser und in der Server-Automatik (deshalb Importe mit .js).
 import * as spotify from './spotify.js';
-import type { Track } from '../engine/types.js';
+import type { Genre, SongDna, Track } from '../engine/types.js';
 
 export type TrendKind = 'tiktok' | 'new';
 
@@ -207,6 +207,9 @@ export interface ClassicWorld {
 export const CLASSIC_WORLDS: ClassicWorld[] = [
   { id: 'us-rap', label: 'Ami-Rap', queries: ['hip hop classics', 'rap classics', 'essential hip hop', 'best rap songs of all time', '2000s hip hop', '2010s rap hits'], artists: ['Kanye West', 'Drake', 'Kendrick Lamar', 'Eminem', 'JAY-Z', 'J. Cole', 'Travis Scott', '50 Cent', 'Lil Wayne', '2Pac', 'The Notorious B.I.G.', 'Nas', 'A$AP Rocky', 'Future'] },
   { id: 'deutschrap', label: 'Deutschrap', queries: ['deutschrap klassiker', 'deutschrap classics', 'deutschrap hymnen', 'beste deutschrap songs', 'deutschrap 2000er'], artists: ['Sido', 'Bushido', 'Kool Savas', 'Haftbefehl', 'Casper', 'Cro', 'Capital Bra', 'RAF Camora', 'Apache 207', 'Kollegah', 'Samy Deluxe', 'K.I.Z'] },
+  { id: 'britpop', label: 'Britpop & UK-Indie', queries: ['britpop classics', 'britpop anthems', '90s britpop', 'uk indie classics', 'best of britpop', '80s british indie', 'indie anthems uk'], artists: ['Oasis', 'The Smiths', 'Morrissey', 'Blur', 'Pulp', 'The Verve', 'The Stone Roses', 'Arctic Monkeys', 'The Cure', 'Joy Division', 'New Order', 'Suede', 'Kasabian', 'The Libertines', 'Radiohead', 'The Kooks'] },
+  { id: 'ukrap', label: 'UK-Rap', queries: ['uk rap classics', 'uk drill classics', 'best uk rap', 'grime classics'], artists: ['Central Cee', 'Dave', 'Stormzy', 'Skepta', 'Headie One', 'Aitch', 'Little Simz', 'Digga D'] },
+  { id: 'deutschpop', label: 'Deutsch-Pop', queries: ['deutschpop klassiker', 'deutsche hits klassiker', 'deutsch pop hymnen', 'neue deutsche welle klassiker'], artists: ['AnnenMayKantereit', 'Provinz', 'Clueso', 'Peter Fox', 'Herbert Grönemeyer', 'Wanda', 'Kraftklub', 'Juli', 'Silbermond'] },
   { id: 'rnb', label: 'R&B', queries: ['rnb classics', 'r&b classics 90s 2000s', 'essential rnb', 'best rnb songs of all time'], artists: ['Usher', 'Beyoncé', 'Frank Ocean', 'The Weeknd', 'SZA', 'Rihanna', 'Chris Brown', 'Alicia Keys', 'Brent Faiyaz', 'Bryson Tiller'] },
   { id: 'trap', label: 'Trap', queries: ['trap classics', 'trap bangers', 'atlanta trap classics', 'best trap songs'], artists: ['Future', 'Young Thug', 'Migos', 'Travis Scott', 'Playboi Carti', '21 Savage', 'Gucci Mane', 'Lil Baby'] },
   { id: 'edm', label: 'House & EDM', queries: ['edm classics', 'house classics', 'festival anthems', 'best edm songs of all time'], artists: ['Avicii', 'Swedish House Mafia', 'Calvin Harris', 'David Guetta', 'Daft Punk', 'Martin Garrix', 'Fisher', 'Fred again..'] },
@@ -266,9 +269,9 @@ async function readLists(queries: string[], perQuery: number, max: number): Prom
 }
 
 /** Must-know-Songs: aus Genre-Klassiker-Listen und „Essentials/Best of“-Listen der gewählten Künstler. */
-export async function scoutClassics(opts: { world?: ClassicWorld; artists?: string[]; perArtist?: number }): Promise<ClassicHit[]> {
+export async function scoutClassics(opts: { world?: ClassicWorld; artists?: string[]; perArtist?: number; perWorld?: number }): Promise<ClassicHit[]> {
   const jobs: Promise<ClassicHit[]>[] = [];
-  if (opts.world) jobs.push(readLists(opts.world.queries, 2, 12).then((l) => rankClassics(l).slice(0, 40)));
+  if (opts.world) jobs.push(readLists(opts.world.queries, 2, 12).then((l) => rankClassics(l).slice(0, opts.perWorld ?? 40)));
   for (const a of opts.artists ?? [])
     jobs.push(readLists([`${a} essentials`, `best of ${a}`, `${a} classics`, `${a} greatest hits`], 3, 10).then((l) => rankClassics(l, a).slice(0, opts.perArtist ?? 10)));
   const groups = await Promise.all(jobs.map((j) => j.catch(() => [] as ClassicHit[])));
@@ -284,4 +287,46 @@ export async function scoutClassics(opts: { world?: ClassicWorld; artists?: stri
       }
     }
   return out;
+}
+
+/** Welche Klassiker-Welten zu welchem Song-DNA-Genre passen. */
+const GENRE_WORLDS: Partial<Record<Genre, string[]>> = {
+  deutschrap: ['deutschrap'],
+  rap: ['us-rap', 'ukrap'],
+  'hiphop-classic': ['us-rap'],
+  trap: ['trap'],
+  drill: ['ukrap', 'trap'],
+  phonk: ['trap'],
+  rnb: ['rnb'],
+  soul: ['rnb'],
+  pop: ['pop2000', 'deutschpop'],
+  dance: ['edm'],
+  edm: ['edm'],
+  house: ['edm'],
+  techno: ['edm'],
+  afro: ['afro'],
+  latin: ['latin'],
+  reggaeton: ['latin'],
+  indie: ['britpop', 'rock'],
+  rock: ['rock', 'britpop'],
+  metal: ['rock'],
+  acoustic: ['deutschpop'],
+};
+
+/** Persönlicher Einstieg: Welten nach deinen Genres sortiert, dazu deine meistgelikten Künstler. */
+export function personalClassics(library: Track[], dna: Record<string, SongDna>, topN = 16): { worlds: string[]; artists: string[] } {
+  const g = new Map<string, number>();
+  const a = new Map<string, number>();
+  for (const t of library) {
+    for (const genre of dna[t.id]?.genres ?? []) for (const w of GENRE_WORLDS[genre] ?? []) g.set(w, (g.get(w) ?? 0) + 1);
+    const name = t.artists[0]?.name;
+    if (name) a.set(name, (a.get(name) ?? 0) + 1);
+  }
+  const worlds = [...g].sort((x, y) => y[1] - x[1]).map(([w]) => w);
+  const artists = [...a]
+    .filter(([, n]) => n >= 2)
+    .sort((x, y) => y[1] - x[1])
+    .slice(0, topN)
+    .map(([n]) => n);
+  return { worlds, artists };
 }

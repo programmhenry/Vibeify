@@ -74,3 +74,18 @@ describe('Klassiker', () => {
     expect(r[0].lists).toBe(3);
   });
 });
+
+import { personalClassics } from './trends.js';
+describe('Persönliche Klassiker', () => {
+  it('sortiert Welten nach deinen Genres und nimmt Künstler mit mehreren Likes', () => {
+    const lib = [t('1', 'A', 'Oasis'), t('2', 'B', 'Oasis'), t('3', 'C', 'Drake'), t('4', 'D', 'Drake'), t('5', 'E', 'Einmal')];
+    const dna = {
+      '1': { energy: 3, mood: 'happy', genres: ['indie'] },
+      '2': { energy: 3, mood: 'happy', genres: ['rock'] },
+      '3': { energy: 3, mood: 'hype', genres: ['rap'] },
+    } as never;
+    const r = personalClassics(lib, dna);
+    expect(r.worlds[0]).toBe('britpop');
+    expect(r.artists).toEqual(['Oasis', 'Drake']);
+  });
+});

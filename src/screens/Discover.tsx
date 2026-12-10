@@ -5,12 +5,13 @@ import { dailySurprise } from '../engine/auto';
 import type { Track } from '../engine/types';
 import { songKey } from '../engine/cleanup';
 import { NO_DEVICE, previewTrack, usePreviewId } from '../lib/preview';
-import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, markNope, toast, toggleBanger, type DiscoverMode } from '../lib/store';
+import { DISCOVER_STAGES, discoveries, engineInput, getState, like, markGuide, markNope, toast, toggleBanger, useStore, type DiscoverMode } from '../lib/store';
 import { isAiLimit } from '../lib/ai';
 import { tracker, type ProgressInfo, type StageDef } from '../lib/progress';
 import { appendItems, playlistSnapshot, playlistTracks, replaceItems } from '../lib/spotify';
 import { go } from '../lib/router';
-import { CLASSIC_WORLDS, scoutClassics } from '../lib/trends';
+import { CLASSIC_WORLDS, personalClassics, scoutClassics } from '../lib/trends';
+import { markSeen, unmarkSeen, wasSeen } from '../lib/seen';
 import { PlaylistPicker, rememberTarget, useOwnPlaylists, type Target } from '../components/PlaylistPicker';
 import { Button, LoadingProgress, Segmented, Toggle, cx } from '../components/ui';
 
@@ -97,52 +98,63 @@ export function Discover() {
     } else localStorage.removeItem(TARGET_KEY);
   };
 
-  const load = useCallback(async (src: Source, force = false, sel?: ClassicsSel) => {
-    setLoading(true);
-    setError(null);
-    setProgress(null);
-    const steps = tracker('discover', src === 'classics' ? CLASSIC_STAGES : DISCOVER_STAGES, setProgress);
-    try {
-      if (src === 'forgotten') {
-        const { tracks } = dailySurprise(engineInput(), new Set(), 40);
-        setCards(tracks.map((t) => ({ track: t, why: `Geliked ${new Date(t.addedAt).getFullYear()}, lange nicht gehört`, kind: 'forgotten' })));
-      } else if (src === 'classics') {
-        const s = sel ?? { artists: [] };
-        steps.step('read');
-        const world = CLASSIC_WORLDS.find((w) => w.id === s.world);
-        const hits = await scoutClassics({ world, artists: s.artists });
-        // Was du schon in deinen Likes hast, kennst du – das überspringen.
-        const known = new Set(getState().library.map(songKey));
-        const nope = getState().feedback.nope;
-        const fresh = hits.filter((h) => !known.has(songKey(h.track)) && !nope[h.track.id]);
-        setCards(
-          fresh.map((h) => ({
-            track: h.track,
-            why: h.artist ? `in ${h.lists} von ${h.of} Best-of-Listen` : `Klassiker · in ${h.lists} von ${h.of} Listen`,
-            kind: 'classic',
-          })),
-        );
-        if (!fresh.length && hits.length) toast('Alle Klassiker davon hast du schon in deinen Likes.');
-      } else {
-        // „Mehr wie Funde“: Ähnliches rund um die Künstler deiner bisherigen Funde.
-        const items = src === 'more' ? await discoveries('similar', true, undefined, keptTaste(keptRef.current), steps) : await discoveries(src, force, undefined, undefined, steps);
-        const nope = getState().feedback.nope;
-        setCards(
-          items
-            .filter((d) => !nope[d.track.id])
-            .sort(() => Math.random() - 0.5)
-            .map((d) => ({ track: d.track, why: d.why, kind: d.kind })),
-        );
-      }
-      steps.done();
-    } catch (e) {
-      steps.stop();
-      setError({ text: (e as Error).message, limit: isAiLimit(e) });
-      setCards([]);
-    } finally {
-      setLoading(false);
+  /** Holt Karten für eine Quelle – ohne Songs, die du in den letzten Wochen schon bewertet hast. depth > 1 = tiefer graben (Nachladen). */
+  const fetchCards = useCallback(async (src: Source, force: boolean, sel: ClassicsSel | undefined, depth: number, steps?: ReturnType<typeof tracker>): Promise<Card[]> => {
+    const nope = getState().feedback.nope;
+    const fresh = (t: Track) => !nope[t.id] && !wasSeen(t);
+    if (src === 'forgotten') {
+      const { tracks } = dailySurprise(engineInput(), new Set(), 40 * depth);
+      return tracks.filter(fresh).map((t) => ({ track: t, why: `Geliked ${new Date(t.addedAt).getFullYear()}, lange nicht gehört`, kind: 'forgotten' }));
     }
+    if (src === 'classics') {
+      const s = sel ?? { artists: [] };
+      steps?.step('read');
+      const world = CLASSIC_WORLDS.find((w) => w.id === s.world);
+      const hits = await scoutClassics({ world, artists: s.artists, perArtist: 10 * depth, perWorld: 40 * depth });
+      // Was du schon in deinen Likes hast, kennst du – das überspringen.
+      const known = new Set(getState().library.map(songKey));
+      const unknown = hits.filter((h) => !known.has(songKey(h.track)));
+      if (depth === 1 && !unknown.length && hits.length) toast('Alle Klassiker davon hast du schon in deinen Likes.');
+      return unknown
+        .filter((h) => fresh(h.track))
+        .map((h) => ({ track: h.track, why: h.artist ? `in ${h.lists} von ${h.of} Best-of-Listen` : `Klassiker · in ${h.lists} von ${h.of} Listen`, kind: 'classic' }));
+    }
+    // „Mehr wie Funde“: Ähnliches rund um die Künstler deiner bisherigen Funde.
+    const items = src === 'more' ? await discoveries('similar', true, undefined, keptTaste(keptRef.current), steps) : await discoveries(src, force, undefined, undefined, steps);
+    return items
+      .filter((d) => fresh(d.track))
+      .sort(() => Math.random() - 0.5)
+      .map((d) => ({ track: d.track, why: d.why, kind: d.kind }));
   }, []);
+
+  const loadId = useRef(0);
+  const more = useRef({ busy: false, depth: 1, empty: 0 });
+  const load = useCallback(
+    async (src: Source, force = false, sel?: ClassicsSel) => {
+      const id = ++loadId.current;
+      more.current = { busy: false, depth: 1, empty: 0 };
+      setLoading(true);
+      setError(null);
+      setProgress(null);
+      const steps = tracker('discover', src === 'classics' ? CLASSIC_STAGES : DISCOVER_STAGES, setProgress);
+      try {
+        let next = await fetchCards(src, force, sel, 1, steps);
+        // Alles aus dem Zwischenspeicher schon gesehen? Dann gleich frisch holen.
+        if (!next.length && !force && (src === 'mixed' || src === 'tiktok' || src === 'new' || src === 'similar')) next = await fetchCards(src, true, sel, 1, steps);
+        if (id !== loadId.current) return;
+        setCards(dedupe(next));
+        steps.done();
+      } catch (e) {
+        steps.stop();
+        if (id !== loadId.current) return;
+        setError({ text: (e as Error).message, limit: isAiLimit(e) });
+        setCards([]);
+      } finally {
+        if (id === loadId.current) setLoading(false);
+      }
+    },
+    [fetchCards],
+  );
 
   useEffect(() => {
     if (source === 'classics') {
@@ -161,6 +173,32 @@ export function Discover() {
   };
 
   const top = cards[0];
+
+  // Im Hintergrund nachladen, sobald nur noch wenige Karten übrig sind.
+  useEffect(() => {
+    const m = more.current;
+    if (loading || error || m.busy || m.empty >= 2 || cards.length > 3 || (source === 'classics' && classicsOpen)) return;
+    if (!cards.length && !done.length) return;
+    m.busy = true;
+    m.depth += 1;
+    const id = loadId.current;
+    fetchCards(source, true, classicsSel, m.depth)
+      .then((extra) => {
+        if (id !== loadId.current) return;
+        setCards((c) => {
+          const merged = dedupe([...c, ...extra]);
+          if (merged.length === c.length) m.empty += 1;
+          else m.empty = 0;
+          return merged;
+        });
+      })
+      .catch(() => {
+        m.empty += 1;
+      })
+      .finally(() => {
+        m.busy = false;
+      });
+  }, [cards.length, loading, error, source, classicsOpen, classicsSel, done.length, fetchCards]);
   const playingId = usePreviewId();
   /** Spielt ab der geschätzten Hook. Nochmal drücken springt 15 s weiter (Shift: zurück). */
   const preview = useCallback(async (card: Card | undefined, dir: 1 | -1 = 1, quiet = false) => {
@@ -194,6 +232,7 @@ export function Discover() {
     const card = top;
     setLastVerdict(verdict);
     setCards((c) => c.slice(1));
+    markSeen(card.track);
     const entry: { card: Card; verdict: Verdict; addedTo?: string } = { card, verdict };
     setDone((d) => [entry, ...d]);
     markGuide({ swiped: (getState().auto.guide?.swiped ?? 0) + 1 });
@@ -218,6 +257,7 @@ export function Discover() {
     if (!last) return;
     setDone(rest);
     setCards((c) => [last.card, ...c]);
+    unmarkSeen(last.card.track);
     if (last.verdict === 'nope') markNope(last.card.track.id, false);
     if (last.verdict === 'banger' && getState().feedback.bangers[last.card.track.id]) toggleBanger(last.card.track.id);
     if (last.addedTo) {
@@ -472,43 +512,67 @@ export function Discover() {
 
 function ClassicsSetup({ sel, onChange, onStart }: { sel: ClassicsSel; onChange: (s: ClassicsSel) => void; onStart: () => void }) {
   const [custom, setCustom] = useState('');
+  const library = useStore((s) => s.library);
+  const dna = useStore((s) => s.dna);
+  // Deine Genres zuerst (die drei stärksten als „Für dich“), dazu Künstler aus deinen Likes.
+  const mine = useMemo(() => personalClassics(library, dna), [library, dna]);
+  const worlds = useMemo(() => {
+    const rank = (id: string) => (mine.worlds.includes(id) ? mine.worlds.indexOf(id) : 99);
+    return [...CLASSIC_WORLDS].sort((a, b) => rank(a.id) - rank(b.id));
+  }, [mine]);
+  const forYou = new Set(mine.worlds.slice(0, 3));
   const world = CLASSIC_WORLDS.find((w) => w.id === sel.world);
-  const suggestions = [...new Set([...(world?.artists ?? []), ...sel.artists])];
+  const suggestions = [...new Set([...(world?.artists ?? []), ...sel.artists.filter((a) => !mine.artists.includes(a))])];
   const toggleArtist = (a: string) => onChange({ ...sel, artists: sel.artists.includes(a) ? sel.artists.filter((x) => x !== a) : [...sel.artists, a].slice(0, 8) });
   const addCustom = () => {
     const a = custom.trim();
     if (a && !sel.artists.includes(a)) onChange({ ...sel, artists: [...sel.artists, a].slice(0, 8) });
     setCustom('');
   };
+  const chip = (a: string) => (
+    <button
+      key={a}
+      type="button"
+      onClick={() => toggleArtist(a)}
+      className={cx('h-fit rounded-full px-3 py-1.5 text-[13px] font-semibold transition', sel.artists.includes(a) ? 'bg-accent text-white' : 'bg-[#F2F2F5] hover:bg-line')}
+    >
+      {a}
+    </button>
+  );
+  const label = 'text-[12px] font-semibold uppercase tracking-wider text-muted';
   return (
     <div className="absolute inset-0 flex flex-col overflow-hidden rounded-[28px] bg-white p-5 shadow-lift">
       <div className="tight-2 text-xl font-bold">Klassiker, die man kennen muss</div>
-      <p className="mt-1 text-[13px] leading-snug text-muted">Wähl ein Genre und Künstler. Vibeify sucht die Songs, die in den meisten Best-of-Listen stehen – ohne die, die du schon hast.</p>
-      <div className="mt-3 text-[12px] font-semibold uppercase tracking-wider text-muted">Genre</div>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {CLASSIC_WORLDS.map((w) => (
-          <button
-            key={w.id}
-            type="button"
-            onClick={() => onChange({ ...sel, world: sel.world === w.id ? undefined : w.id })}
-            className={cx('rounded-full px-3 py-1.5 text-[13px] font-semibold transition', sel.world === w.id ? 'bg-ink text-white' : 'bg-[#F2F2F5] hover:bg-line')}
-          >
-            {w.label}
-          </button>
-        ))}
-      </div>
-      <div className="mt-3 text-[12px] font-semibold uppercase tracking-wider text-muted">Künstler</div>
-      <div className="no-scrollbar mt-1.5 flex min-h-0 flex-1 flex-wrap content-start gap-1.5 overflow-y-auto">
-        {suggestions.map((a) => (
-          <button
-            key={a}
-            type="button"
-            onClick={() => toggleArtist(a)}
-            className={cx('h-fit rounded-full px-3 py-1.5 text-[13px] font-semibold transition', sel.artists.includes(a) ? 'bg-accent text-white' : 'bg-[#F2F2F5] hover:bg-line')}
-          >
-            {a}
-          </button>
-        ))}
+      <p className="mt-1 text-[13px] leading-snug text-muted">Genre und Künstler wählen. Vibeify sucht die Songs aus den meisten Best-of-Listen – ohne die, die du schon hast.</p>
+      <div className="no-scrollbar mt-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        <div>
+          <div className={label}>Genre</div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {worlds.map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => onChange({ ...sel, world: sel.world === w.id ? undefined : w.id })}
+                className={cx('inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[13px] font-semibold transition', sel.world === w.id ? 'bg-ink text-white' : 'bg-[#F2F2F5] hover:bg-line')}
+              >
+                {w.label}
+                {forYou.has(w.id) && <span className={cx('rounded-full px-1.5 text-[10px] font-bold', sel.world === w.id ? 'bg-white/20' : 'bg-accent-soft text-accent-ink')}>für dich</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+        {suggestions.length > 0 && (
+          <div>
+            <div className={label}>{world ? `Künstler · ${world.label}` : 'Künstler'}</div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">{suggestions.map(chip)}</div>
+          </div>
+        )}
+        {mine.artists.length > 0 && (
+          <div>
+            <div className={label}>Aus deinen Likes – deren Klassiker, die dir noch fehlen</div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">{mine.artists.map(chip)}</div>
+          </div>
+        )}
       </div>
       <div className="mt-3 flex gap-2">
         <input
@@ -524,6 +588,17 @@ function ClassicsSetup({ sel, onChange, onStart }: { sel: ClassicsSel; onChange:
       </div>
     </div>
   );
+}
+
+/** Eine Karte pro Song (auch über Fassungen hinweg). */
+function dedupe(cards: Card[]): Card[] {
+  const seen = new Set<string>();
+  return cards.filter((c) => {
+    const k = songKey(c.track);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 /** Geschmack aus den bisherigen Funden: deren Künstler als Ausgangspunkt. */
