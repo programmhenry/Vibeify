@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Compass, Home, ListMusic, Music2, Sparkles, Trash2 } from 'lucide-react';
+import { Compass, Home, ImagePlus, ListMusic, Music2, Sparkles, Trash2 } from 'lucide-react';
 import { href, useRoute } from '../lib/router';
 import { etaText, rateEta } from '../lib/progress';
 import { useStore, type State } from '../lib/store';
@@ -11,6 +11,7 @@ const TABS = [
   { id: 'entdecken', label: 'Entdecken', icon: Compass },
   { id: 'aufraeumen', label: 'Aufräumen', icon: Trash2 },
   { id: 'playlists', label: 'Playlists', icon: ListMusic },
+  { id: 'cover', label: 'Cover', icon: ImagePlus },
 ];
 
 function activeTab(path: string[]) {

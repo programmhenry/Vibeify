@@ -7,6 +7,7 @@ import { Start } from './screens/Start';
 import { MixList, MixScreen } from './screens/Mix';
 import { Discover } from './screens/Discover';
 import { Cleanup } from './screens/Cleanup';
+import { Covers } from './screens/Covers';
 import { PlaylistDetail, Playlists } from './screens/Playlists';
 
 export default function App() {
@@ -40,6 +41,9 @@ export default function App() {
       break;
     case 'aufraeumen':
       screen = <Cleanup />;
+      break;
+    case 'cover':
+      screen = <Covers />;
       break;
     case 'playlists':
       screen = <Playlists />;

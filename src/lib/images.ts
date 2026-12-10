@@ -82,3 +82,26 @@ export function wrapCoverTitle(title: string, maxWidth: number, measure: (text: 
   if (line) lines.push(line);
   return lines;
 }
+
+export type PhotoFilter = 'original' | 'bw' | 'warm' | 'cool' | 'faded' | 'grain';
+
+/** CSS-Filter je Voreinstellung (für ctx.filter); `grain` legt zusätzlich Rauschen darüber. */
+export const PHOTO_FILTERS: { value: PhotoFilter; label: string; css: string; grain: number }[] = [
+  { value: 'original', label: 'Original', css: 'none', grain: 0 },
+  { value: 'bw', label: 'S/W', css: 'grayscale(1) contrast(1.1)', grain: 0 },
+  { value: 'warm', label: 'Warm', css: 'sepia(0.3) saturate(1.25) hue-rotate(-10deg) brightness(1.04)', grain: 0 },
+  { value: 'cool', label: 'Kühl', css: 'saturate(0.9) hue-rotate(15deg) brightness(1.02) contrast(1.05)', grain: 0 },
+  { value: 'faded', label: 'Verblasst', css: 'contrast(0.82) saturate(0.75) brightness(1.1) sepia(0.15)', grain: 0 },
+  { value: 'grain', label: 'Körnig', css: 'contrast(1.05)', grain: 28 },
+];
+
+export function clamp01(n: number): number {
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5;
+}
+
+/** Quadratischer Ausschnitt: zoom 1–2, Fokus (0–1) verschiebt den Ausschnitt im verfügbaren Spielraum. */
+export function cropRect(width: number, height: number, zoom: number, focusX: number, focusY: number) {
+  const z = Math.min(2, Math.max(1, Number.isFinite(zoom) ? zoom : 1));
+  const size = Math.min(width, height) / z;
+  return { sx: (width - size) * clamp01(focusX), sy: (height - size) * clamp01(focusY), size };
+}
